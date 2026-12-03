@@ -30,7 +30,7 @@ def test_legacy_users_and_snapshots_get_local_ids(tmp_path):
             (1, 123), (2, 456)
         ]
         assert db.all("SELECT user_id,grades FROM snapshots")[0]["user_id"] == 2
-        assert db.all("PRAGMA user_version")[0][0] == 2
+        assert db.all("PRAGMA user_version")[0][0] == 3
         assert db.all("SELECT workbook_id FROM sheets")[0][0] == db.all("SELECT id FROM workbooks")[0][0]
         assert db.all("PRAGMA foreign_key_check") == []
     finally:
@@ -59,7 +59,7 @@ def test_v1_workbook_migration_groups_tabs_without_changing_sheet_ids(tmp_path):
         """)
     db = Database(str(path))
     try:
-        assert db.all("PRAGMA user_version")[0][0] == 2
+        assert db.all("PRAGMA user_version")[0][0] == 3
         workbooks = db.all("SELECT id,title,url FROM workbooks ORDER BY id")
         assert [(row["title"], row["url"]) for row in workbooks] == [
             ("Алгебра", "https://docs.google.com/spreadsheets/d/algebra"),

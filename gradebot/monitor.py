@@ -128,6 +128,7 @@ class Monitor:
         self.scan_lock = asyncio.Lock()
         self.schedule_changed = asyncio.Event()
         self.next_refresh = 0.0
+        self.next_birthday_check = 0.0
         deadline = db.all("SELECT value FROM settings WHERE key='delivery_after'")
         self.delivery_after = float(deadline[0][0]) if deadline else 0.0
 
@@ -377,6 +378,9 @@ class Monitor:
                 if not self.db.authorized(item["user_id"]):
                     self.db.execute("DELETE FROM outbox WHERE id=?", (item["id"],))
                     continue
+                if item["kind"].startswith("birthday_") and not self.db.birthday_delivery_allowed(item["id"]):
+                    self.db.execute("UPDATE outbox SET status='cancelled' WHERE id=?", (item["id"],))
+                    continue
                 if item["kind"] in {"proposal", "structure"} and item["user_id"] != self.db.admin_id():
                     self.db.execute("UPDATE outbox SET status='cancelled' WHERE id=?", (item["id"],))
                     continue
@@ -433,6 +437,9 @@ class Monitor:
         """Poll the outbox independently of sheet refreshes."""
         while True:
             try:
+                if time.monotonic() >= self.next_birthday_check:
+                    self.db.enqueue_birthdays()
+                    self.next_birthday_check = time.monotonic() + 60
                 await self.deliver()
                 self.db.cleanup()
             except Exception as exc:

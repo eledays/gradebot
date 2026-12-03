@@ -3,9 +3,12 @@ import sqlite3
 import time
 from collections.abc import Iterable, Sequence
 from contextlib import nullcontext
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import NotRequired, TypedDict
+from zoneinfo import ZoneInfo
 
+from .birthdays import Birthday, name_key
 from .logging_setup import audit
 from .messages import messages
 from .presentation import bold, create_view, paginate, table_link
@@ -233,6 +236,7 @@ class Database:
             (user_id, name),
         )
         if old and old[0] != name:
+            self._discard_pending_birthdays()
             self.conn.execute("DELETE FROM snapshots WHERE user_id="
                               "(SELECT id FROM users WHERE telegram_id=?)", (user_id,))
             self.conn.execute(
@@ -463,18 +467,142 @@ class Database:
 
     def queue(self, user_id: int, lines: Sequence[str], *, kind: str = "grades",
               actions: object = None, admin: bool = False,
-              grade_sections: dict[int, list[str]] | None = None) -> None:
+              grade_sections: dict[int, list[str]] | None = None) -> int:
         """Enqueue a notification and its view in the current transaction."""
         with nullcontext() if self.conn.in_transaction else self.conn:
             if not self.conn.in_transaction:
                 self.conn.execute("BEGIN")
             view_id, pages = create_view(self, user_id, lines, admin=admin, actions=actions)
-            self.conn.execute(
+            cursor = self.conn.execute(
                 "INSERT INTO outbox(user_id,text,view_id,kind,created_at,grade_sections) "
                 "VALUES(?,?,?,?,?,?)",
                 (user_id, pages[0], view_id, kind, time.time(),
                  json.dumps(grade_sections) if grade_sections is not None else None),
             )
+            return int(cursor.lastrowid)
+
+    def birthday_count(self) -> int:
+        """Return the optional roster size without exposing its personal data."""
+        return int(self.all("SELECT COUNT(*) FROM birthdays")[0][0])
+
+    def upcoming_birthdays(self, user_id: int, today: date) -> list[tuple[date, Birthday]]:
+        """List visible birthdays in order of their next occurrence."""
+        hidden = {name_key(user["name"]) for user in self.notification_users()
+                  if user["telegram_id"] != user_id and not user["birthday_public"]}
+        entries = [Birthday(row["name"], row["month"], row["day"])
+                   for row in self.all("SELECT * FROM birthdays ORDER BY name_key") if row["name_key"] not in hidden]
+        return sorted(((item.next_occurrence(today), item) for item in entries), key=lambda entry: entry[0])
+
+    def _discard_pending_birthdays(self) -> None:
+        """Invalidate unsent content before a roster, identity, or privacy change."""
+        self.conn.execute("DELETE FROM birthday_events WHERE outbox_id IN "
+                          "(SELECT id FROM outbox WHERE kind LIKE 'birthday_%' AND status='pending')")
+        self.conn.execute("DELETE FROM views WHERE id IN "
+                          "(SELECT view_id FROM outbox WHERE kind LIKE 'birthday_%' AND status='pending')")
+        self.conn.execute("DELETE FROM outbox WHERE kind LIKE 'birthday_%' AND status='pending'")
+
+    def replace_birthdays(self, entries: Sequence[Birthday]) -> None:
+        """Replace the entire roster, preserving privacy settings and sent-event deduplication."""
+        with self.conn:
+            self._discard_pending_birthdays()
+            self.conn.execute("DELETE FROM birthdays")
+            self.conn.executemany("INSERT INTO birthdays VALUES(?,?,?,?)",
+                                  [(name_key(item.name), item.name, item.month, item.day) for item in entries])
+
+    def birthday_preferences(self, user_id: int) -> tuple[bool, bool] | None:
+        """Read independent public reminders and private greetings preferences."""
+        rows = self.all("SELECT birthday_public,birthday_greeting FROM users WHERE telegram_id=?", (user_id,))
+        return (bool(rows[0][0]), bool(rows[0][1])) if rows else None
+
+    def notification_settings(self, user_id: int) -> dict[str, bool] | None:
+        """Read all notification switches for the user's settings panel."""
+        rows = self.all("SELECT notifications,birthday_public,birthday_greeting FROM users WHERE telegram_id=?",
+                        (user_id,))
+        if not rows:
+            return None
+        return {"grades": bool(rows[0][0]), "public": bool(rows[0][1]), "greeting": bool(rows[0][2])}
+
+    def toggle_birthday_preference(self, user_id: int, preference: str) -> bool:
+        """Change a privacy choice and discard unsent content that could contradict it."""
+        if preference not in {"public", "greeting"}:
+            raise ValueError("Unknown birthday preference")
+        column = "birthday_" + preference
+        with self.conn:
+            self._discard_pending_birthdays()
+            self.conn.execute(f"UPDATE users SET {column}=1-{column} WHERE telegram_id=?", (user_id,))
+            preferences = self.birthday_preferences(user_id)
+            index = 0 if preference == "public" else 1
+            return bool(preferences and preferences[index])
+
+    def enqueue_birthdays(self, now: datetime | None = None) -> int:
+        """Queue today's 09:00 Moscow events atomically, once per recipient and occasion."""
+        now = (now or datetime.now(ZoneInfo("Europe/Moscow"))).astimezone(ZoneInfo("Europe/Moscow"))
+        today = now.date()
+        count = 0
+        with self.conn:
+            # queue() must join this transaction: the outbox and deduplication ledger commit together.
+            if not self.conn.in_transaction:
+                self.conn.execute("BEGIN")
+            # Never deliver a delayed reminder or congratulations on a later calendar day.
+            expired = self.all("SELECT e.outbox_id,o.view_id FROM birthday_events e JOIN outbox o "
+                               "ON o.id=e.outbox_id WHERE o.status='pending' AND e.send_on<?",
+                               (today.isoformat(),))
+            for item in expired:
+                self.conn.execute("DELETE FROM outbox WHERE id=?", (item["outbox_id"],))
+                self.conn.execute("DELETE FROM views WHERE id=?", (item["view_id"],))
+            if now.hour < 9:
+                return 0
+            users = self.notification_users()
+            for row in self.all("SELECT * FROM birthdays ORDER BY name_key"):
+                birthday = Birthday(row["name"], row["month"], row["day"])
+                # Looking into next year handles reminders across December/January.
+                for year in (today.year, today.year + 1):
+                    occurrence = birthday.occurrence(year)
+                    if today not in (occurrence, occurrence - timedelta(days=5)):
+                        continue
+                    owners = [user for user in users if name_key(user["name"]) == row["name_key"]]
+                    public = all(user["birthday_public"] for user in owners)
+                    for user in users:
+                        own = name_key(user["name"]) == row["name_key"]
+                        if own:
+                            if today != occurrence or not user["birthday_greeting"]:
+                                continue
+                            kind = "birthday_greeting"
+                        else:
+                            if not public:
+                                continue
+                            kind = "birthday_today" if today == occurrence else "birthday_soon"
+                        args = (row["name_key"], occurrence.isoformat(), kind, user["telegram_id"])
+                        if self.all("SELECT 1 FROM birthday_events WHERE name_key=? AND occurrence=? "
+                                    "AND kind=? AND recipient=?", args):
+                            continue
+                        text = messages.render_with_optional_fields(
+                            "birthdays." + kind, name=birthday.name, date=occurrence.strftime("%d.%m"))
+                        identifier = self.queue(user["telegram_id"], [text], kind=kind)
+                        self.conn.execute("INSERT INTO birthday_events VALUES(?,?,?,?,?,?)",
+                                          (*args, today.isoformat(), identifier))
+                        count += 1
+        return count
+
+    def birthday_delivery_allowed(self, outbox_id: int, today: date | None = None) -> bool:
+        """Recheck roster, identity, privacy and date immediately before an awaited send."""
+        today = today or datetime.now(ZoneInfo("Europe/Moscow")).date()
+        events = self.all("SELECT * FROM birthday_events WHERE outbox_id=?", (outbox_id,))
+        if not events:
+            return False
+        event = events[0]
+        rows = self.all("SELECT * FROM birthdays WHERE name_key=?", (event["name_key"],))
+        if not rows or event["send_on"] != today.isoformat():
+            return False
+        users = self.notification_users()
+        recipient = next((user for user in users if user["telegram_id"] == event["recipient"]), None)
+        if recipient is None:
+            return False
+        own = name_key(recipient["name"]) == event["name_key"]
+        if event["kind"] == "birthday_greeting":
+            return own and bool(recipient["birthday_greeting"])
+        return not own and all(user["birthday_public"] for user in users
+                               if name_key(user["name"]) == event["name_key"])
 
     def _prune_grade_notifications(self, sheet_ids: Sequence[int]) -> None:
         """Remove deleted sheets from pending grade messages without losing other sheets' changes."""

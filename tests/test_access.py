@@ -1,6 +1,7 @@
 import json
 import sqlite3
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -8,6 +9,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import SimpleEventIsolation
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
+from gradebot.birthdays import Birthday, parse_birthdays
 from gradebot.bot import create_router
 from gradebot.db import Database
 from gradebot.monitor import Monitor
@@ -66,6 +68,7 @@ def app(tmp_path):
 
     instance = App()
     instance.db, instance.bot, instance.monitor = db, bot, monitor
+    instance.dispatcher = dispatcher
     yield instance
     db.close()
 
@@ -144,6 +147,92 @@ async def test_revocation_clears_private_data_and_blocks_old_pages(app):
     )
 
 
+@pytest.mark.parametrize("entry", ["Настройки", "/settings", "Уведомления", "/notifications", "/birthday"])
+async def test_settings_open_without_changing_preferences(app, entry):
+    app.db.register(123, "Иванов Иван")
+    await app.send(entry, 123)
+    assert app.db.notification_settings(123) == {"grades": True, "public": True, "greeting": True}
+    method = app.bot.session.await_args_list[-1].args[1]
+    assert [row[0].callback_data for row in method.reply_markup.inline_keyboard] == [
+        "settings:grades", "settings:public", "settings:greeting"
+    ]
+
+
+async def test_settings_switches_are_independent_and_update_same_panel(app):
+    app.db.register(123, "Иванов Иван")
+    app.db.register(456, "Петров Пётр")
+    app.bot.get_sticker_set = AsyncMock(return_value=SimpleNamespace(stickers=[
+        SimpleNamespace(emoji="✅", custom_emoji_id="12345"),
+    ]))
+    await app.send("/settings", 123)
+    app.bot.get_sticker_set.assert_awaited_once_with("TgAndroidIcons")
+    initial_panel = app.bot.session.await_args_list[-1].args[1]
+    assert all(row[0].icon_custom_emoji_id == "12345" for row in initial_panel.reply_markup.inline_keyboard)
+    for key in ["grades", "public", "greeting"]:
+        app.bot.session.reset_mock()
+        await app.click(f"settings:{key}", 123)
+        methods = [call.args[1] for call in app.bot.session.await_args_list]
+        assert not any(method.__class__.__name__ == "SendMessage" for method in methods)
+        panel = next(method for method in methods if method.__class__.__name__ == "EditMessageText")
+        button = next(row[0] for row in panel.reply_markup.inline_keyboard if row[0].callback_data == f"settings:{key}")
+        assert button.icon_custom_emoji_id is None
+        assert button.text[0].isalpha()
+        assert app.db.notification_settings(456) == {"grades": True, "public": True, "greeting": True}
+    assert app.db.notification_settings(123) == {"grades": False, "public": False, "greeting": False}
+    await app.click("settings:grades", 123)
+    assert app.db.notification_settings(123) == {"grades": True, "public": False, "greeting": False}
+
+
+async def test_settings_require_registration_and_private_chat(app):
+    app.db.grant_members([(123, "", "Иванов Иван")])
+    await app.send("/settings", 123)
+    assert "Открой /start" in app.replies()[-1]
+    await app.click("settings:public", 123)
+    assert app.db.notification_settings(123) is None
+    app.db.register(123, "Иванов Иван")
+    message = Message(message_id=1, date=datetime.now(UTC), chat=Chat(id=-1, type="group"),
+                      from_user=User(id=123, is_bot=False, first_name="Test"), text="/settings")
+    await app.dispatcher.feed_update(app.bot, Update(update_id=1, message=message))
+    assert "личный чат" in app.replies()[-1]
+
+
+async def test_upcoming_birthdays_send_five_and_attach_full_visible_roster(app, monkeypatch):
+    app.db.register(123, "Иванов Иван")
+    app.db.register(456, "Петров Пётр")
+    app.db.toggle_birthday_preference(456, "public")
+    app.db.toggle_birthday_preference(123, "public")
+    visible = [Birthday("Иванов Иван", 12, 31), Birthday("Другой Человек", 12, 31),
+               Birthday("Первый Студент", 1, 1), Birthday("Второй Студент", 1, 2),
+               Birthday("Третий Студент", 1, 11), Birthday("Редкий Юбиляр", 2, 29)]
+    app.db.replace_birthdays([*reversed(visible), Birthday("Петров Пётр", 1, 1)])
+    monkeypatch.setattr("gradebot.bot.datetime", SimpleNamespace(now=lambda tz: datetime(2026, 12, 31, tzinfo=tz)))
+
+    await app.send("/upcoming", 123)
+
+    methods = [call.args[1] for call in app.bot.session.await_args_list]
+    assert len(methods) == 1
+    document = methods[0]
+    assert document.__class__.__name__ == "SendDocument"
+    expected = [visible[1], visible[0], *visible[2:]]
+    countdowns = ["сегодня", "сегодня", "через 1 день", "через 2 дня", "через 11 дней"]
+    assert document.caption.splitlines()[2:] == [f"{item.day:02d}.{item.month:02d} — {item.name} ({countdown})"
+                                                  for item, countdown in zip(expected[:5], countdowns, strict=True)]
+    entries, skipped = parse_birthdays(document.document.data, document.document.filename)
+    assert entries == expected
+    assert not skipped
+
+
+async def test_upcoming_birthdays_without_visible_entries_sends_no_attachment(app):
+    app.db.register(123, "Иванов Иван")
+    app.db.register(456, "Петров Пётр")
+    app.db.toggle_birthday_preference(456, "public")
+    for entries in ([], [Birthday("Петров Пётр", 1, 1)]):
+        app.db.replace_birthdays(entries)
+        app.bot.session.reset_mock()
+        await app.send("Ближайшие дни рождения", 123)
+        assert app.replies() == ["Нет доступных дат рождения"]
+
+
 async def test_notification_pause_does_not_send_accumulated_changes(app):
     app.db.register(123, "Иванов Иван")
     app.db.add_sheet(
@@ -158,11 +247,11 @@ async def test_notification_pause_does_not_send_accumulated_changes(app):
     app.db.snapshot(123, 1, {"С1": "5"}, [])
     app.monitor.bot.send_message = AsyncMock()
     app.monitor.fetch = AsyncMock(return_value=Sheet([["ФИО", "С1"], ["Иванов Иван", "4"]]))
-    await app.send("Уведомления", 123)
+    await app.click("settings:grades", 123)
     await app.monitor.scan()
     app.monitor.bot.send_message.assert_not_called()
     assert json.loads(app.db.all("SELECT grades FROM snapshots")[0][0]) == {"С1": "4"}
-    await app.send("Уведомления", 123)
+    await app.click("settings:grades", 123)
     await app.monitor.scan()
     app.monitor.bot.send_message.assert_not_called()
 

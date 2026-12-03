@@ -40,6 +40,13 @@ class MessageCatalog:
                 for name, value in values.items()}
         return template.format_map(safe)
 
+    def render_with_optional_fields(self, key: str, /, **values: str | int | TrustedHtml) -> str:
+        """Render editable copy that may omit any of the supplied fields."""
+        section, name = key.split(".", 1)
+        template = self._sections[section][name]
+        fields = {field for _, field, _, _ in string.Formatter().parse(template) if field}
+        return self.render(key, **{field: value for field, value in values.items() if field in fields})
+
     def templates(self) -> Mapping[str, Mapping[str, str]]:
         """Expose loaded templates for validation and inspection."""
         return self._sections

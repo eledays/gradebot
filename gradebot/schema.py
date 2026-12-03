@@ -13,7 +13,7 @@ from .structure import (
     workbook_url,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def initialize_database(conn: sqlite3.Connection) -> None:
@@ -82,6 +82,21 @@ def initialize_database(conn: sqlite3.Connection) -> None:
     if "retain_empty" not in {row["name"] for row in conn.execute("PRAGMA table_info(workbooks)")}:
         # Existing empty workbooks may have been deliberately kept after removing their last sheet.
         conn.execute("ALTER TABLE workbooks ADD COLUMN retain_empty INTEGER NOT NULL DEFAULT 1")
+    if version < 3:
+        with conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN")
+            conn.execute("ALTER TABLE users ADD COLUMN birthday_public INTEGER NOT NULL DEFAULT 1")
+            conn.execute("ALTER TABLE users ADD COLUMN birthday_greeting INTEGER NOT NULL DEFAULT 1")
+            conn.execute("CREATE TABLE birthdays(name_key TEXT PRIMARY KEY, name TEXT NOT NULL, "
+                         "month INTEGER NOT NULL, day INTEGER NOT NULL)")
+            # A durable delivery ledger survives restarts and replacement of the Excel file.
+            conn.execute("CREATE TABLE birthday_events(name_key TEXT NOT NULL, occurrence TEXT NOT NULL, "
+                         "kind TEXT NOT NULL, recipient INTEGER NOT NULL, send_on TEXT NOT NULL, "
+                         "outbox_id INTEGER REFERENCES outbox(id) ON DELETE SET NULL, "
+                         "PRIMARY KEY(name_key,occurrence,kind,recipient))")
+            conn.execute("CREATE INDEX birthday_events_outbox ON birthday_events(outbox_id)")
+            conn.execute("PRAGMA user_version=3")
     # Migrate CSV URLs without producing duplicate logical sheets.
     with conn:
         conn.execute("CREATE INDEX IF NOT EXISTS sheets_workbook_status ON sheets(workbook_id,status)")
