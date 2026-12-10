@@ -13,7 +13,7 @@ from .structure import (
     workbook_url,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def initialize_database(conn: sqlite3.Connection) -> None:
@@ -97,6 +97,12 @@ def initialize_database(conn: sqlite3.Connection) -> None:
                          "PRIMARY KEY(name_key,occurrence,kind,recipient))")
             conn.execute("CREATE INDEX birthday_events_outbox ON birthday_events(outbox_id)")
             conn.execute("PRAGMA user_version=3")
+    if version < 4:
+        with conn:
+            conn.execute("BEGIN")
+            for field, default in (("early", 1), ("short", 1), ("today", 1), ("days", 5), ("hours", 24)):
+                conn.execute(f"ALTER TABLE users ADD COLUMN reminder_{field} INTEGER NOT NULL DEFAULT {default}")
+            conn.execute("PRAGMA user_version=4")
     # Migrate CSV URLs without producing duplicate logical sheets.
     with conn:
         conn.execute("CREATE INDEX IF NOT EXISTS sheets_workbook_status ON sheets(workbook_id,status)")

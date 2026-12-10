@@ -154,7 +154,7 @@ async def test_settings_open_without_changing_preferences(app, entry):
     assert app.db.notification_settings(123) == {"grades": True, "public": True, "greeting": True}
     method = app.bot.session.await_args_list[-1].args[1]
     assert [row[0].callback_data for row in method.reply_markup.inline_keyboard] == [
-        "settings:grades", "settings:public", "settings:greeting"
+        "settings:grades", "settings:public", "settings:greeting", "reminders:open"
     ]
 
 
@@ -167,7 +167,7 @@ async def test_settings_switches_are_independent_and_update_same_panel(app):
     await app.send("/settings", 123)
     app.bot.get_sticker_set.assert_awaited_once_with("TgAndroidIcons")
     initial_panel = app.bot.session.await_args_list[-1].args[1]
-    assert all(row[0].icon_custom_emoji_id == "12345" for row in initial_panel.reply_markup.inline_keyboard)
+    assert all(row[0].icon_custom_emoji_id == "12345" for row in initial_panel.reply_markup.inline_keyboard[:3])
     for key in ["grades", "public", "greeting"]:
         app.bot.session.reset_mock()
         await app.click(f"settings:{key}", 123)
@@ -194,6 +194,25 @@ async def test_settings_require_registration_and_private_chat(app):
                       from_user=User(id=123, is_bot=False, first_name="Test"), text="/settings")
     await app.dispatcher.feed_update(app.bot, Update(update_id=1, message=message))
     assert "личный чат" in app.replies()[-1]
+
+
+async def test_reminder_settings_edit_interval_and_toggle_types_independently(app):
+    app.db.register(123, "Иванов Иван")
+    await app.click("reminders:open", 123)
+    assert "Напоминания о днях рождения" in app.replies()[-1]
+    await app.click("reminders:hours", 123)
+    await app.send("73", 123)
+    assert await app.state(123) == "Dialog:reminder_interval"
+    await app.send("12", 123)
+    assert await app.state(123) is None
+    await app.click("reminders:days", 123)
+    await app.send("7", 123)
+    await app.click("reminders:short", 123)
+    await app.click("reminders:today", 123)
+    await app.click("reminders:back", 123)
+    assert app.replies()[-1] == "<b>Настройки</b>"
+    assert tuple(app.db.birthday_reminders(123)) == (1, 0, 0, 7, 12)
+    assert app.db.birthday_preferences(123) == (True, True)
 
 
 async def test_upcoming_birthdays_send_five_and_attach_full_visible_roster(app, monkeypatch):

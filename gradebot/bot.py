@@ -30,7 +30,16 @@ from aiogram.types import (
     ReplyKeyboardRemove,
 )
 
-from .birthdays import MAX_FILE_BYTES, Birthday, BirthdayError, export_birthdays, parse_birthdays
+from .birthdays import (
+    MAX_FILE_BYTES,
+    MAX_REMINDER_DAYS,
+    MAX_REMINDER_HOURS,
+    REMINDER_KINDS,
+    Birthday,
+    BirthdayError,
+    export_birthdays,
+    parse_birthdays,
+)
 from .columns import PAGE_SIZE, ColumnPickerData, column_picker
 from .db import Database, DuplicateTitleError, ExtensionWorkbook, WorkbookDraft
 from .logging_setup import audit
@@ -87,6 +96,7 @@ def help_message(interval: int, contact_username: str, *, admin: bool = False,
 
 
 class Dialog(StatesGroup):
+    reminder_interval = State()
     birthday_file = State()
     birthday_review = State()
     admin_name = State()
@@ -400,10 +410,85 @@ def create_router(db: Database, monitor: Monitor | None, contact_username: str =
 
     def settings_markup(preferences: dict[str, bool], icon: str | None) -> InlineKeyboardMarkup:
         """Show the current value of every independent notification switch."""
-        return InlineKeyboardMarkup(inline_keyboard=[[
+        rows = [[
             selection_button(messages.render(f"settings.{key}"), f"settings:{key}", enabled,
                              check_emoji_id=icon)
-        ] for key, enabled in preferences.items()])
+        ] for key, enabled in preferences.items()]
+        rows.append([InlineKeyboardButton(text=messages.render("settings.reminders"), callback_data="reminders:open")])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
+    def reminder_markup(preferences: sqlite3.Row, icon: str | None) -> InlineKeyboardMarkup:
+        """Show each incoming reminder type and separate interval controls."""
+        rows = []
+        for key in REMINDER_KINDS:
+            unit = {"early": "days", "short": "hours"}.get(key)
+            values = {"amount": preferences[f"reminder_{unit}"]} if unit else {}
+            label = messages.render(f"settings.reminder_{key}", **values)
+            row = [selection_button(label, f"reminders:{key}", bool(preferences[f"reminder_{key}"]),
+                                    check_emoji_id=icon)]
+            if unit:
+                row.append(InlineKeyboardButton(text=messages.render("settings.reminder_edit"),
+                                                callback_data=f"reminders:{unit}"))
+            rows.append(row)
+        rows.append([InlineKeyboardButton(text=messages.render("settings.reminder_back"), callback_data="reminders:back")])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
+    @router.callback_query(F.data.regexp(r"^reminders:(open|early|short|today|days|hours|back)$"))
+    async def change_reminder(callback: CallbackQuery, state: FSMContext) -> None:
+        """Open reminder settings, change a switch, or request a new interval."""
+        user_id = callback.from_user.id
+        preferences = db.birthday_reminders(user_id)
+        if preferences is None or not isinstance(callback.message, Message) or callback.message.chat.type != "private":
+            await callback.answer(messages.render("settings.registration_required"), show_alert=True)
+            return
+        action = callback.data.split(":")[1]
+        await callback.answer()
+        if await state.get_state() == Dialog.reminder_interval.state:
+            await state.clear()
+        if action in {"days", "hours"}:
+            await state.clear()
+            await state.set_data({"reminder_unit": action})
+            await state.set_state(Dialog.reminder_interval)
+            maximum = MAX_REMINDER_DAYS if action == "days" else MAX_REMINDER_HOURS
+            await callback.message.answer(messages.render(f"settings.reminder_prompt_{action}", max=maximum))
+            return
+        if action == "back":
+            settings = db.notification_settings(user_id)
+            if settings is not None:
+                await with_selection_icon(callback.bot, lambda icon: callback.message.edit_text(
+                    messages.render("settings.panel"), reply_markup=settings_markup(settings, icon), parse_mode="HTML"))
+            return
+        if action in REMINDER_KINDS:
+            db.toggle_birthday_reminder(user_id, action)
+            preferences = db.birthday_reminders(user_id)
+            if monitor is not None:
+                monitor.next_birthday_check = 0.0
+        if preferences is not None:
+            await with_selection_icon(callback.bot, lambda icon: callback.message.edit_text(
+                messages.render("settings.reminder_panel"), reply_markup=reminder_markup(preferences, icon),
+                parse_mode="HTML"))
+
+    @router.message(Dialog.reminder_interval, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels))
+    async def save_reminder_interval(message: Message, state: FSMContext) -> None:
+        """Validate and save the requested number of days or hours."""
+        user_id = message.from_user.id
+        if message.chat.type != "private" or not registered(user_id):
+            return
+        unit = (await state.get_data())["reminder_unit"]
+        maximum = MAX_REMINDER_DAYS if unit == "days" else MAX_REMINDER_HOURS
+        value = message.text.strip()
+        if not value.isdecimal() or len(value) > 2 or not 1 <= int(value) <= maximum:
+            await message.answer(messages.render(f"settings.reminder_prompt_{unit}", max=maximum))
+            return
+        db.set_birthday_reminder_interval(user_id, unit, int(value))
+        await state.clear()
+        if monitor is not None:
+            monitor.next_birthday_check = 0.0
+        preferences = db.birthday_reminders(user_id)
+        if preferences is not None:
+            await with_selection_icon(message.bot, lambda icon: message.answer(
+                messages.render("settings.reminder_saved"), reply_markup=reminder_markup(preferences, icon),
+                parse_mode="HTML"))
 
     # Older keyboards and commands open the same panel without silently changing a setting.
     @router.message(Command("settings", "notifications", "birthday"))

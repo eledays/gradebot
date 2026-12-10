@@ -108,6 +108,40 @@ def test_absent_roster_and_0900_boundary(roster):
     assert not db.all("SELECT 1 FROM outbox WHERE status='pending'")
 
 
+def test_default_day_before_reminder_is_independent_and_never_sent_to_birthday_owner(roster):
+    db = roster
+    db.replace_birthdays([Birthday("Иванов Иван", 12, 8)])
+    assert db.enqueue_birthdays(now(day=7, hour=8)) == 0
+    assert db.enqueue_birthdays(now(day=7)) == 2
+    assert db.enqueue_birthdays(now(day=7, hour=14)) == 0
+    assert {(row["kind"], row["recipient"]) for row in db.all("SELECT * FROM birthday_events")} == {
+        ("birthday_short", 2), ("birthday_short", 3),
+    }
+    db.toggle_birthday_reminder(2, "short")
+    assert db.enqueue_birthdays(now(day=7, hour=14)) == 0
+    assert [row["user_id"] for row in db.all("SELECT * FROM outbox WHERE status='pending'")] == [3]
+    assert db.enqueue_birthdays(now(day=8)) == 3
+
+
+def test_custom_reminder_intervals_and_disabled_types(roster):
+    db = roster
+    db.replace_birthdays([Birthday("Иванов Иван", 12, 8)])
+    db.set_birthday_reminder_interval(2, "days", 7)
+    db.set_birthday_reminder_interval(2, "hours", 2)
+    db.toggle_birthday_reminder(2, "today")
+    db.toggle_birthday_reminder(3, "early")
+    db.toggle_birthday_reminder(3, "short")
+    assert db.enqueue_birthdays(now(day=1)) == 1
+    assert db.enqueue_birthdays(now(day=3)) == 0
+    assert db.enqueue_birthdays(now(day=7)) == 0
+    assert db.enqueue_birthdays(now(day=8, hour=6)) == 0
+    assert db.enqueue_birthdays(now(day=8, hour=7)) == 1
+    assert db.enqueue_birthdays(now(day=8)) == 2
+    assert {(row["kind"], row["recipient"]) for row in db.all("SELECT * FROM birthday_events")} == {
+        ("birthday_soon", 2), ("birthday_short", 2), ("birthday_today", 3), ("birthday_greeting", 1),
+    }
+
+
 def test_multiple_birthdays_exclude_each_owner_and_greet_each_once(roster):
     db = roster
     db.replace_birthdays([Birthday("Иванов Иван", 12, 3), Birthday("Петров Пётр", 12, 3)])
@@ -165,7 +199,7 @@ def test_cross_year_and_february_29(roster):
     assert db.enqueue_birthdays(now(month=2, day=23, year=2027)) == 2
     assert db.enqueue_birthdays(now(month=2, day=28, year=2027)) == 3
     assert db.enqueue_birthdays(now(month=2, day=24, year=2028)) == 2
-    assert db.enqueue_birthdays(now(month=2, day=28, year=2028)) == 0
+    assert db.enqueue_birthdays(now(month=2, day=28, year=2028)) == 2
     assert db.enqueue_birthdays(now(month=2, day=29, year=2028)) == 3
 
 
@@ -225,13 +259,19 @@ def test_v2_database_migration(tmp_path):
             DROP TABLE birthdays;
             ALTER TABLE users DROP COLUMN birthday_public;
             ALTER TABLE users DROP COLUMN birthday_greeting;
+            ALTER TABLE users DROP COLUMN reminder_early;
+            ALTER TABLE users DROP COLUMN reminder_short;
+            ALTER TABLE users DROP COLUMN reminder_today;
+            ALTER TABLE users DROP COLUMN reminder_days;
+            ALTER TABLE users DROP COLUMN reminder_hours;
             PRAGMA user_version=2;
         """)
     reopened = Database(str(path))
     try:
         assert reopened.birthday_preferences(1) == (True, True)
         assert reopened.birthday_count() == 0
-        assert reopened.all("PRAGMA user_version")[0][0] == 3
+        assert reopened.all("PRAGMA user_version")[0][0] == 4
+        assert tuple(reopened.birthday_reminders(1)) == (1, 1, 1, 5, 24)
     finally:
         reopened.close()
 

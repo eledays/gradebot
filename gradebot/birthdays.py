@@ -13,6 +13,9 @@ from .sheets import valid_name
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_ROWS = 5000
+MAX_REMINDER_DAYS = 30
+MAX_REMINDER_HOURS = 72
+REMINDER_KINDS = {"early": "birthday_soon", "short": "birthday_short", "today": "birthday_today"}
 NAME_HEADERS = {"фио", "ф.и.о.", "фио студента", "фамилия имя", "фамилия имя отчество"}
 DATE_HEADERS = {"дата рождения", "день рождения", "др"}
 
