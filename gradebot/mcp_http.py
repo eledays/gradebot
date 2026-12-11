@@ -7,6 +7,7 @@ import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
+from importlib.resources import files
 from typing import Annotated, Any
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
@@ -45,7 +46,7 @@ from .mcp_auth import (
     digest,
 )
 from .mcp_data import GradeData, GradeResult, SheetStatus, WorkbookInfo
-from .messages import TrustedHtml, messages
+from .messages import messages
 
 SheetId = Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]
 SheetIds = Annotated[list[SheetId], Field(min_length=1, max_length=100)]
@@ -228,7 +229,7 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
             "Content-Security-Policy": (
-                "default-src 'none'; script-src 'self'; connect-src 'self'; "
+                "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
                 # Some browsers check form-action again at the OAuth redirect.
                 f"form-action 'self' {' '.join(sorted(callback_origins))}; "
                 "base-uri 'none'; frame-ancestors 'none'"
@@ -313,6 +314,7 @@ class BrowserConsent:
         """Serve the browser handoff and same-browser completion."""
         return [
             Route("/mcp/connect", self.begin),
+            Route("/mcp/connect.css", self.style),
             Route("/mcp/connect.js", self.script),
             Route("/mcp/connect/{request_id}/status", self.status),
             Route("/mcp/connect/{request_id}", self.finish, methods=["GET", "POST"]),
@@ -377,42 +379,31 @@ class BrowserConsent:
             response.delete_cookie(_cookie(request_id), secure=True, httponly=True, samesite="lax")
             return response
         if row["user_id"] is not None or row["denied"]:
-            return _page("web_ready", footer=_continue_form(request_id, browser_secret))
+            return _page("web_ready", footer=_completion(request_id, browser_secret))
         return self._consent_page(request_id, browser_secret, client_name)
 
     def _consent_page(self, request_id: str, browser_secret: str, client: str) -> HTMLResponse:
         """Render the link using only a validated bot name and derived challenge."""
         challenge = approval_key(browser_secret)
         link = f"https://t.me/{self.oauth.bot_username}?start=mcp_{challenge}"
+        code = approval_label(challenge)
+        code_label = messages.render("mcp.web_code", code=code)
+        digits = "".join(f'<span class="digit" aria-hidden="true">{digit}</span>' for digit in code)
         open_label = messages.render("mcp.web_open")
-        script = '<script src="/mcp/connect.js" defer></script>'
-        footer = f'<p><a href="{link}">{open_label}</a></p>{_continue_form(request_id, browser_secret)}{script}'
-        return _page("web_instructions", footer=footer, code=approval_label(challenge), client=client)
+        footer = (
+            f'<div class="code" role="group" aria-label="{code_label}">{digits}</div>'
+            f'<a class="primary" href="{link}" target="_blank" rel="noopener noreferrer">{open_label}</a>'
+            f'{_completion(request_id, browser_secret)}'
+        )
+        return _page("web_instructions", footer=footer, client=client)
+
+    async def style(self, _: Request) -> Response:
+        """Serve the local stylesheet under the same-origin content policy."""
+        return Response(files("gradebot").joinpath("connect.css").read_bytes(), media_type="text/css")
 
     async def script(self, _: Request) -> Response:
         """Complete automatically in the original browser once Telegram confirms."""
-        return Response(
-            """const form = document.getElementById("consent");
-let submitted = false;
-form.addEventListener("submit", () => { submitted = true; }, {once: true});
-async function check() {
-  if (submitted) return;
-  try {
-    const response = await fetch(form.action + "/status", {cache: "no-store"});
-    if (!response.ok) return;
-    const {ready} = await response.json();
-    if (submitted) return;
-    if (ready) {
-      form.requestSubmit();
-      return;
-    }
-  } catch {}
-  window.setTimeout(check, 2500);
-}
-window.setTimeout(check, 2500);
-""",
-            media_type="text/javascript",
-        )
+        return Response(files("gradebot").joinpath("connect.js").read_bytes(), media_type="text/javascript")
 
 
 def _browser_credentials(request: Request) -> tuple[str, str]:
@@ -434,24 +425,26 @@ def _csrf_token(browser_secret: str) -> str:
     return digest("gradebot-consent-csrf:" + browser_secret)
 
 
-def _continue_form(request_id: str, browser_secret: str) -> str:
-    """Render the browser-bound form for manual or automatic completion."""
+def _completion(request_id: str, browser_secret: str) -> str:
+    """Render the same browser-bound POST for manual and automatic completion."""
     label = messages.render("mcp.web_continue")
     return (
         f'<form id="consent" method="post" action="/mcp/connect/{request_id}">'
         f'<input type="hidden" name="csrf" value="{_csrf_token(browser_secret)}">'
-        f"<button>{label}</button></form>"
+        f'<button type="submit" class="secondary">{label}</button></form>'
+        '<script src="/mcp/connect.js" defer></script>'
     )
 
 
-def _page(key: str, *, status: int = 200, footer: str = "", **values: str | int | TrustedHtml) -> HTMLResponse:
+def _page(key: str, *, status: int = 200, footer: str = "", **values: str) -> HTMLResponse:
     """Render consent copy with escaped dynamic values and no external assets."""
-    title = messages.render("mcp.web_title")
+    title = messages.render("mcp.web_expired_title" if status == 410 else "mcp.web_title")
     body = messages.render(f"mcp.{key}", **values)
     return HTMLResponse(
-        '<!doctype html><html lang="ru"><meta charset="utf-8">'
+        '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f"<title>{title}</title><main><h1>{title}</h1><p>{body}</p>{footer}</main></html>",
+        '<link rel="stylesheet" href="/mcp/connect.css">'
+        f"<title>{title}</title></head><body><main><h1>{title}</h1><p>{body}</p>{footer}</main></body></html>",
         status_code=status,
     )
 

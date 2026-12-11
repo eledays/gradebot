@@ -38,6 +38,14 @@ def register_mcp_handlers(router: Router, oauth: McpOAuth) -> None:
     """Register private Telegram actions when MCP is enabled."""
     db = oauth.db
 
+    @router.message(Command("mcp"), F.chat.type == "private")
+    async def setup(message: Message) -> None:
+        """Show the steps and public server URL for this bot."""
+        if message.from_user is None or db.mcp_profile(message.from_user.id) is None:
+            await message.answer(messages.render("mcp.profile_required"))
+            return
+        await message.answer(messages.render("mcp.setup", url=oauth.config.resource), parse_mode="HTML")
+
     @router.callback_query(F.data.regexp(rf"^mcp_(allow|deny):{SECRET_PATTERN}$"))
     async def decide(callback: CallbackQuery) -> None:
         """Record one decision made by an authorized Telegram sender."""

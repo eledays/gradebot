@@ -23,7 +23,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from gradebot.bot import create_router
 from gradebot.db import Database
-from gradebot.mcp_auth import CHATGPT_CALLBACK, CHATGPT_CLIENT_ID, McpConfig, McpOAuth, digest
+from gradebot.mcp_auth import CHATGPT_CALLBACK, CHATGPT_CLIENT_ID, McpConfig, McpOAuth, approval_label, digest
 from gradebot.mcp_http import create_mcp_app, serve_mcp
 from gradebot.sheets import Sheet
 
@@ -128,6 +128,38 @@ async def _code_exchange(client: AsyncClient, code: str, **changes: str) -> Resp
         "grant_type": "authorization_code", "client_id": "client", "code": code, "redirect_uri": REDIRECT,
         "code_verifier": VERIFIER, "resource": ORIGIN + "/mcp",
     } | changes)
+
+
+async def test_mcp_setup_and_consent_page(oauth: McpOAuth) -> None:
+    """Expose the configured setup URL and retain automatic and manual browser completion."""
+    dispatcher, bot = _dispatch(oauth)
+    await _send(dispatcher, bot, 100, "/mcp")
+    setup = bot.session.await_args.args[1]
+    assert setup.parse_mode == "HTML"
+    assert f"<code>{oauth.config.resource}</code>" in setup.text
+    app = create_mcp_app(oauth, 60)
+    async with AsyncClient(transport=ASGITransport(app), base_url=ORIGIN) as client:
+        browser_url, challenge = await _begin(client)
+        page = await client.get(browser_url)
+        assert "style-src 'self'" in page.headers["content-security-policy"]
+        assert 'href="/mcp/connect.css"' in page.text
+        assert 'target="_blank" rel="noopener noreferrer"' in page.text
+        assert "".join(re.findall(r'class="digit" aria-hidden="true">([0-9])</span>', page.text)) == approval_label(
+            challenge,
+        )
+        for asset, media_type in [("connect.css", "text/css"), ("connect.js", "text/javascript")]:
+            response = await client.get(f"/mcp/{asset}")
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith(media_type)
+        assert (await client.get(browser_url + "/status")).json() == {"ready": False}
+        await _send(dispatcher, bot, 100, f"/start mcp_{challenge}")
+        prompt = bot.session.await_args.args[1]
+        assert f"<code>{approval_label(challenge)}</code>" in prompt.text
+        await _send(dispatcher, bot, 100, prompt.reply_markup.inline_keyboard[0][0].callback_data, callback=True)
+        ready = await client.get(browser_url)
+        assert 'src="/mcp/connect.js"' in ready.text
+        assert "Продолжить вручную" in ready.text
+        await _finish(client, browser_url)
 
 
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])

@@ -72,7 +72,7 @@ def given_name(full_name: str) -> str:
 
 
 def help_message(interval: int, contact_username: str, *, admin: bool = False,
-                 name: str | None = None, fetched_at: float | None = None) -> str:
+                 name: str | None = None, fetched_at: float | None = None, mcp_enabled: bool = False) -> str:
     """Render the user help page from editable HTML templates."""
     if interval % 3600 == 0:
         period = f"{interval // 3600} ч"
@@ -85,6 +85,8 @@ def help_message(interval: int, contact_username: str, *, admin: bool = False,
         if name else messages.render("help.greeting_anonymous")
     )
     parts = [greeting, messages.render("help.body", period=period)]
+    if mcp_enabled:
+        parts.append(messages.render("mcp.help"))
     if admin:
         parts.append(messages.render("help.admin"))
     contact = contact_username.strip().lstrip("@")
@@ -292,6 +294,7 @@ def create_router(db: Database, monitor: Monitor | None, contact_username: str =
             admin=user_id == db.admin_id(),
             name=name,
             fetched_at=timestamp,
+            mcp_enabled=mcp_oauth is not None,
         )
 
     def registered(user_id: int) -> bool:
