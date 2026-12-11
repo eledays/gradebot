@@ -224,8 +224,8 @@ def _unique(params: list[tuple[str, str]]) -> bool:
     return len(params) == len({key for key, _ in params})
 
 
-async def _oauth_form(request: Request) -> dict[str, str] | None:
-    """Read a small OAuth form without accepting uploads or conflicting credentials."""
+async def _form_fields(request: Request) -> dict[str, str] | None:
+    """Read a bounded URL-encoded form with unique field names."""
     if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/x-www-form-urlencoded":
         return None
     raw = bytearray()
@@ -236,9 +236,17 @@ async def _oauth_form(request: Request) -> dict[str, str] | None:
     try:
         pairs = parse_qsl(raw.decode("ascii"), keep_blank_values=True, strict_parsing=True,
                           max_num_fields=20, errors="strict")
-        if not _unique(pairs):
-            return None
-        values = dict(pairs)
+        return dict(pairs) if _unique(pairs) else None
+    except ValueError:
+        return None
+
+
+async def _oauth_form(request: Request) -> dict[str, str] | None:
+    """Read OAuth fields and reject conflicting client credentials."""
+    values = await _form_fields(request)
+    if values is None:
+        return None
+    try:
         auth_header = request.headers.get("authorization", "")
         if auth_header:
             if not auth_header.startswith("Basic ") or "client_secret" in values:
@@ -248,7 +256,7 @@ async def _oauth_form(request: Request) -> dict[str, str] | None:
             if not separator or values.setdefault("client_id", unquote(client)) != unquote(client):
                 return None
         return values
-    except (ValueError, UnicodeError):
+    except ValueError:
         return None
 
 
@@ -303,14 +311,23 @@ class BrowserConsent:
     async def finish(self, request: Request) -> Response:
         """Show the one-time Telegram link or issue a PKCE-bound authorization code."""
         request_id, browser_secret = _browser_credentials(request)
-        browser_hash = digest(browser_secret) if browser_secret else ""
-        row = self.oauth.db.mcp_browser_request(request_id, browser_hash) if browser_hash else None
+        if not browser_secret:
+            return _page("web_expired", status=410)
+        if request.method == "POST":
+            origins = request.headers.getlist("origin")
+            # Browsers can send Origin: null on a navigation under Referrer-Policy: no-referrer.
+            if origins not in ([], ["null"], [self.oauth.config.origin]):
+                return Response(status_code=403)
+            form = await _form_fields(request)
+            token = form.get("csrf", "") if form is not None else ""
+            if not re.fullmatch(r"[a-f0-9]{64}", token) or not secrets.compare_digest(token, _csrf_token(browser_secret)):
+                return Response(status_code=403)
+        browser_hash = digest(browser_secret)
+        row = self.oauth.db.mcp_browser_request(request_id, browser_hash)
         client_name = self.oauth.client_name(row["client_id"], row["client_key"]) if row else None
         if row is None or client_name is None:
             return _page("web_expired", status=410)
         if request.method == "POST":
-            if request.headers.get("origin") != self.oauth.config.origin:
-                return Response(status_code=403)
             fields = {"state": row["state"], "iss": self.oauth.config.issuer}
             if row["denied"] and self.oauth.db.discard_mcp_denial(request_id, browser_hash):
                 fields["error"] = "access_denied"
@@ -327,7 +344,7 @@ class BrowserConsent:
             response.delete_cookie(_cookie(request_id), secure=True, httponly=True, samesite="lax")
             return response
         if row["user_id"] is not None or row["denied"]:
-            return _page("web_ready", footer=_continue_form(request_id))
+            return _page("web_ready", footer=_continue_form(request_id, browser_secret))
         return self._consent_page(request_id, browser_secret, client_name)
 
     def _consent_page(self, request_id: str, browser_secret: str, client: str) -> HTMLResponse:
@@ -336,18 +353,23 @@ class BrowserConsent:
         link = f"https://t.me/{self.oauth.bot_username}?start=mcp_{challenge}"
         open_label = messages.render("mcp.web_open")
         script = '<script src="/mcp/connect.js" defer></script>'
-        footer = f'<p><a href="{link}">{open_label}</a></p>{_continue_form(request_id)}{script}'
+        footer = f'<p><a href="{link}">{open_label}</a></p>{_continue_form(request_id, browser_secret)}{script}'
         return _page("web_instructions", footer=footer, code=approval_label(challenge), client=client)
 
     async def script(self, _: Request) -> Response:
         """Complete automatically in the original browser once Telegram confirms."""
         return Response(
             """const form = document.getElementById("consent");
+let submitted = false;
+form.addEventListener("submit", () => { submitted = true; }, {once: true});
 async function check() {
+  if (submitted) return;
   try {
     const response = await fetch(form.action + "/status", {cache: "no-store"});
     if (!response.ok) return;
-    if ((await response.json()).ready) {
+    const {ready} = await response.json();
+    if (submitted) return;
+    if (ready) {
       form.requestSubmit();
       return;
     }
@@ -374,10 +396,19 @@ def _cookie(request_id: str) -> str:
     return f"__Host-gradebot-{request_id}"
 
 
-def _continue_form(request_id: str) -> str:
-    """Render the manual completion button for browsers with JavaScript disabled."""
+def _csrf_token(browser_secret: str) -> str:
+    """Derive a form-only token distinct from the browser cookie and Telegram challenge."""
+    return digest("gradebot-consent-csrf:" + browser_secret)
+
+
+def _continue_form(request_id: str, browser_secret: str) -> str:
+    """Render the browser-bound form for manual or automatic completion."""
     label = messages.render("mcp.web_continue")
-    return f'<form id="consent" method="post" action="/mcp/connect/{request_id}"><button>{label}</button></form>'
+    return (
+        f'<form id="consent" method="post" action="/mcp/connect/{request_id}">'
+        f'<input type="hidden" name="csrf" value="{_csrf_token(browser_secret)}">'
+        f"<button>{label}</button></form>"
+    )
 
 
 def _page(key: str, *, status: int = 200, footer: str = "", **values: str | int | TrustedHtml) -> HTMLResponse:

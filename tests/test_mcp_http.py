@@ -95,10 +95,19 @@ def _dispatch(oauth: McpOAuth) -> tuple[Dispatcher, Bot]:
     return dispatcher, bot
 
 
-async def _finish(client: AsyncClient, browser_url: str, *,
-                  error: str | None = None, redirect: str = REDIRECT) -> str:
+def _consent_fields(page: Response) -> dict[str, str]:
+    """Read the form token as a browser would before submitting it."""
+    match = re.search(r'name="csrf" value="([a-f0-9]{64})"', page.text)
+    assert match is not None
+    return {"csrf": match[1]}
+
+
+async def _finish(client: AsyncClient, browser_url: str, *, error: str | None = None,
+                  redirect: str = REDIRECT, origin: str | None = ORIGIN) -> str:
     """Read the callback and check it remains bound to the initiating OAuth state and issuer."""
-    response = await client.post(browser_url, headers={"Origin": ORIGIN})
+    headers = {"Origin": origin} if origin is not None else {}
+    form = _consent_fields(await client.get(browser_url))
+    response = await client.post(browser_url, headers=headers, data=form)
     assert response.status_code == 303
     callback = urlsplit(response.headers["location"])
     expected = urlsplit(redirect)
@@ -152,9 +161,12 @@ async def test_oauth_telegram_and_mcp_read_tools(oauth: McpOAuth, mode: ConnectM
         await _send(dispatcher, bot, 100, approve, callback=True)
         await _send(dispatcher, bot, 100, approve, callback=True)
         assert (await client.get(browser_url + "/status")).json() == {"ready": True}
-        assert (await client.post(browser_url, headers={"Origin": "https://other.test"})).status_code == 403
+        form = _consent_fields(await client.get(browser_url))
+        assert (await client.post(browser_url, headers={"Origin": "https://other.test"}, data=form)).status_code == 403
+        assert (await client.post(browser_url, headers={"Origin": "null"})).status_code == 403
+        assert (await client.post(browser_url, headers={"Origin": "null"}, data={"csrf": "0" * 64})).status_code == 403
         async with AsyncClient(transport=ASGITransport(app), base_url=ORIGIN) as other_browser:
-            assert (await other_browser.post(browser_url, headers={"Origin": ORIGIN})).status_code == 410
+            assert (await other_browser.post(browser_url, headers={"Origin": ORIGIN}, data=form)).status_code == 410
         code = await _finish(client, browser_url)
         assert (await _code_exchange(client, code, code_verifier="x" * 43)).status_code == 400
         assert (await _code_exchange(client, code, resource="https://other.test/mcp")).status_code == 400
@@ -198,7 +210,7 @@ async def test_oauth_refresh_replay_and_denial(oauth: McpOAuth) -> None:
         browser_url, approval = await _begin(client)
         assert not oauth.db.decide_mcp_request(digest(approval), 300, allow=True)
         assert oauth.db.decide_mcp_request(digest(approval), 100, allow=False)
-        await _finish(client, browser_url, error="access_denied")
+        await _finish(client, browser_url, error="access_denied", origin=None)
         browser_url, approval = await _begin(client)
         assert oauth.db.decide_mcp_request(digest(approval), 100, allow=True)
         code = await _finish(client, browser_url)
@@ -285,7 +297,8 @@ async def test_chatgpt_cimd_login_without_static_client(oauth: McpOAuth) -> None
         assert "<b>ChatGPT</b>" in prompt.text
         approve = prompt.reply_markup.inline_keyboard[0][0].callback_data
         await _send(dispatcher, bot, 500, approve, callback=True)
-        code = await _finish(client, browser_url, redirect=CHATGPT_CALLBACK)
+        # A real form navigation from a no-referrer page can send Origin: null.
+        code = await _finish(client, browser_url, redirect=CHATGPT_CALLBACK, origin="null")
         exchange = await _code_exchange(client, code, client_id=CHATGPT_CLIENT_ID, redirect_uri=CHATGPT_CALLBACK)
         assert exchange.status_code == 200
         tokens = exchange.json()
