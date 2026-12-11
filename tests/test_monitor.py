@@ -390,3 +390,21 @@ def test_new_sheet_announcement_includes_admin_without_member_entry(db):
         db.broadcast_table("Алгебра", "https://docs.google.com/spreadsheets/d/algebra/edit#gid=0")
     assert [r["user_id"] for r in db.all("SELECT user_id FROM outbox WHERE kind='table'")] == [123]
     assert "Добавлен новый лист" in db.all("SELECT text FROM outbox WHERE kind='table'")[0]["text"]
+
+
+async def test_delivery_uses_current_content_after_another_send(db: Database) -> None:
+    """A pending item may change while Telegram handles an earlier send."""
+    db.queue(123, ["first"])
+    second = db.queue(123, ["original"])
+    sent = []
+
+    async def send(user_id: int, text: str, **kwargs: object) -> None:
+        """Model an intervening update to the next queued message."""
+        sent.append(text)
+        if len(sent) == 1:
+            db.execute("UPDATE outbox SET text=? WHERE id=?", ("updated", second))
+
+    bot = AsyncMock()
+    bot.send_message.side_effect = send
+    await Monitor(db, None, bot).deliver()
+    assert sent == ["first", "updated"]

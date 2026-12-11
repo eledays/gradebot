@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import time
 from collections.abc import Sequence
@@ -12,10 +13,22 @@ class Connection:
 
     def __init__(self, path: str) -> None:
         """Open the database and apply schema migrations."""
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        if path and path != ":memory:":
+            Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # SQLite inherits the main file's permissions for WAL and journal files.
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                pass
+            else:
+                os.close(fd)
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
-        initialize_database(self.conn)
+        try:
+            initialize_database(self.conn)
+        except Exception:
+            self.conn.close()
+            raise
 
     def execute(self, sql: str, args: Sequence[object] = ()) -> sqlite3.Cursor:
         """Execute a statement and commit it outside an existing transaction."""

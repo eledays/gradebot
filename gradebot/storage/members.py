@@ -1,6 +1,7 @@
 import sqlite3
 import time
 from collections.abc import Iterable
+from contextlib import nullcontext
 
 from ..logging_setup import audit
 from .connection import Connection
@@ -159,7 +160,7 @@ class MemberStore(Connection):
 
     def revoke(self, user_id: int) -> bool:
         """Remove a member, their active state, and queued messages."""
-        with self.conn:
+        with nullcontext() if self.conn.in_transaction else self.conn:
             result = self.conn.execute("DELETE FROM members WHERE id=?", (user_id,))
             self.conn.execute("DELETE FROM users WHERE telegram_id=?", (user_id,))
             self.conn.execute("DELETE FROM views WHERE owner=?", (user_id,))

@@ -367,13 +367,10 @@ class Monitor:
         async with self.delivery_lock:
             if time.time() < self.delivery_after:
                 return
-            for item in self.db.all(
-                "SELECT * FROM outbox WHERE status='pending' AND next_attempt<=? "
-                "ORDER BY next_attempt,id LIMIT 100",
-                (time.time(),),
-            ):
-                # Name changes may discard grade notifications while other messages are retained.
-                if not self.db.all("SELECT id FROM outbox WHERE id=? AND status='pending'", (item["id"],)):
+            for notification_id in self.db.due_notification_ids(time.time()):
+                # An earlier send yielded to handlers that can prune or reschedule this item.
+                item = self.db.due_notification(notification_id, time.time())
+                if item is None:
                     continue
                 if not self.db.authorized(item["user_id"]):
                     self.db.execute("DELETE FROM outbox WHERE id=?", (item["id"],))

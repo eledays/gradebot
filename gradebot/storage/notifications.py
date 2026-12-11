@@ -13,6 +13,20 @@ from .connection import Connection
 class NotificationStore(Connection):
     """SQLite operations for notifications."""
 
+    def due_notification_ids(self, now: float) -> list[int]:
+        """Select the next batch without retaining stale message bodies."""
+        return [row["id"] for row in self.all(
+            "SELECT id FROM outbox WHERE status='pending' AND next_attempt<=? "
+            "ORDER BY next_attempt,id LIMIT 100", (now,),
+        )]
+
+    def due_notification(self, notification_id: int, now: float) -> sqlite3.Row | None:
+        """Read current content and eligibility immediately before delivery."""
+        return self.conn.execute(
+            "SELECT * FROM outbox WHERE id=? AND status='pending' AND next_attempt<=?",
+            (notification_id, now),
+        ).fetchone()
+
     def snapshot(
         self, user_id: int, sheet_id: int, grades: dict[str, str], notifications: Sequence[str]
     ) -> None:

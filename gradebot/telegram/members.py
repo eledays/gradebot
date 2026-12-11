@@ -60,10 +60,17 @@ async def rename_member(message: Message, ctx: BotContext) -> None:
         await message.answer(messages.render("replies.rename_member_1"))
         return
     parts = (message.text or "").split(maxsplit=2)
-    if len(parts) != 3 or not parts[1].isdigit() or not valid_name(" ".join(parts[2].split())):
+    if len(parts) != 3 or not parts[1].isdecimal() or not valid_name(" ".join(parts[2].split())):
         await message.answer(messages.render("replies.rename_member_2"))
         return
-    local_id, name = int(parts[1]), " ".join(parts[2].split())
+    try:
+        local_id = int(parts[1])
+        if not 0 < local_id < 2**63:
+            raise ValueError
+    except ValueError:
+        await message.answer(messages.render("replies.rename_member_2"))
+        return
+    name = " ".join(parts[2].split())
     member = ctx.db.member_by_local_id(local_id)
     if member is None or not ctx.db.change_name(member["telegram_id"], name):
         await message.answer(messages.render("replies.rename_member_3"))

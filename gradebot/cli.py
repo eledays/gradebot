@@ -45,12 +45,12 @@ def _main() -> None:
         parser.error(str(exc))
     try:
         migrate_legacy_database(args.db)
-        Path(args.db).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.db).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with database_run_lock(args.db):
             db = Database(args.db)
             try:
                 if args.command == "admin":
-                    if args.telegram_id <= 0:
+                    if not 0 < args.telegram_id < 2**63:
                         parser.error("Telegram ID must be positive")
                     db.execute(
                         "INSERT INTO settings VALUES('admin',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -63,7 +63,7 @@ def _main() -> None:
                         for row in db.user_ids():
                             print(f"{row['id']}\t{row['telegram_id']}")
                         return
-                    if args.local_id <= 0:
+                    if not 0 < args.local_id < 2**63:
                         parser.error("Local user ID must be positive")
                     target = db.user_for_removal(args.local_id)
                     if target is None:
