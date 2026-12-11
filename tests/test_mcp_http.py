@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import logging
 import re
 import socket
 from collections.abc import Iterator
@@ -130,9 +131,12 @@ async def _code_exchange(client: AsyncClient, code: str, **changes: str) -> Resp
 
 
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
-async def test_oauth_telegram_and_mcp_read_tools(oauth: McpOAuth, mode: ConnectMode) -> None:
+async def test_oauth_telegram_and_mcp_read_tools(
+    oauth: McpOAuth, mode: ConnectMode, caplog: pytest.LogCaptureFixture,
+) -> None:
     """Connect through the bot, call each tool through the SDK and revoke via /connections."""
     db = oauth.db
+    caplog.set_level(logging.INFO, logger="gradebot.audit")
     url = "https://docs.google.com/spreadsheets/d/test/edit"
     sheet = db.add_sheet("Тест", url, 1, (1,), 100, "approved", parsed=Sheet([
         ["Студент", "Работа"], ["Тестовый Студент", "0"], ["Другой Студент", "hidden-value"],
@@ -141,7 +145,7 @@ async def test_oauth_telegram_and_mcp_read_tools(oauth: McpOAuth, mode: ConnectM
     dispatcher, bot = _dispatch(oauth)
     app = create_mcp_app(oauth, 60)
     async with app.router.lifespan_context(app), AsyncClient(transport=ASGITransport(app), base_url=ORIGIN) as client:
-        unauthorized = await client.post("/mcp", json={})
+        unauthorized = await client.post("/mcp", headers={"Origin": "https://chatgpt.com"}, json={})
         assert unauthorized.status_code == 401
         assert (await client.post("/mcp", headers={"Host": "other.test"}, json={})).status_code == 400
         not_registered = await client.get("/authorize", params={"client_id": "client", "redirect_uri": "https://other.test"})
@@ -174,12 +178,16 @@ async def test_oauth_telegram_and_mcp_read_tools(oauth: McpOAuth, mode: ConnectM
         assert tokens.status_code == 200
         assert (await _code_exchange(client, code)).status_code == 400
         bearer = {"Authorization": f"Bearer {tokens.json()['access_token']}"}
-        async with AsyncClient(transport=ASGITransport(app), headers=bearer) as transport:
+        assert (await client.post("/mcp", headers=bearer | {"Origin": "https://other.test"}, json={})).status_code == 403
+        chatgpt_headers = bearer | {"Origin": "https://chatgpt.com"}
+        async with AsyncClient(transport=ASGITransport(app), headers=chatgpt_headers) as transport:
             stream = streamable_http_client(ORIGIN + "/mcp", http_client=transport)
             async with Client(stream, mode=mode) as session:
                 tools = {tool.name: tool for tool in (await session.list_tools()).tools}
                 assert set(tools) == {"list_grade_sheets", "get_sheet_status", "get_my_grades"}
                 assert all(tool.annotations and tool.annotations.read_only_hint for tool in tools.values())
+                for tool in tools.values():
+                    assert tool.meta == {"securitySchemes": [{"type": "oauth2", "scopes": ["grades:read"]}]}
                 listed = await session.call_tool("list_grade_sheets")
                 assert listed.structured_content is not None
                 entries = listed.structured_content["workbooks"][0]["sheets"]
@@ -201,6 +209,14 @@ async def test_oauth_telegram_and_mcp_read_tools(oauth: McpOAuth, mode: ConnectM
         assert await oauth.load_access_token(tokens.json()["access_token"]) is not None
         await _send(dispatcher, bot, 100, button.callback_data, callback=True)
         assert (await client.post("/mcp", headers=bearer, json={})).status_code == 401
+    events = [
+        (record.audit_event, record.audit_fields) for record in caplog.records
+        if record.name == "gradebot.audit"
+    ]
+    assert ("mcp_oauth_token", {"http_status": 200}) in events
+    assert ("mcp_http", {"http_status": 401, "has_bearer": False}) in events
+    assert ("mcp_http", {"http_status": 403, "has_bearer": True}) in events
+    assert ("mcp_discovery", {"mcp_method": "tools/list", "mcp_result": "ok", "count": 3}) in events
 
 
 async def test_oauth_refresh_replay_and_denial(oauth: McpOAuth) -> None:

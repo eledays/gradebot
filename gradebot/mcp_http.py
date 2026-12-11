@@ -7,7 +7,7 @@ import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
 import uvicorn
@@ -20,6 +20,7 @@ from mcp.server.auth.middleware.client_auth import ClientAuthenticator
 from mcp.server.auth.provider import construct_redirect_uri
 from mcp.server.auth.routes import build_metadata
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
+from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
@@ -31,6 +32,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Route
 from typing_extensions import TypedDict
 
+from .logging_setup import audit
 from .mcp_auth import (
     CHATGPT_CALLBACK,
     CODE_LIFETIME,
@@ -48,6 +50,7 @@ from .messages import TrustedHtml, messages
 SheetId = Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]
 SheetIds = Annotated[list[SheetId], Field(min_length=1, max_length=100)]
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
+TOOL_AUTH = {"securitySchemes": [{"type": "oauth2", "scopes": [SCOPE]}]}
 
 
 class SheetsOutput(TypedDict):
@@ -68,6 +71,21 @@ class GradesOutput(TypedDict):
     sheets: list[GradeResult]
 
 
+async def _audit_discovery(ctx: ServerRequestContext[Any, Any], call_next: CallNext) -> HandlerResult:
+    """Record handshake and tool discovery outcomes without logging request data."""
+    if ctx.method not in {"initialize", "server/discover", "tools/list"}:
+        return await call_next(ctx)
+    try:
+        result = await call_next(ctx)
+    except Exception:
+        audit("mcp_discovery", mcp_method=ctx.method, mcp_result="failed")
+        raise
+    tool_descriptors = result.get("tools") if isinstance(result, dict) else None
+    details = {"count": len(tool_descriptors)} if isinstance(tool_descriptors, list) else {}
+    audit("mcp_discovery", mcp_method=ctx.method, mcp_result="ok", **details)
+    return result
+
+
 def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
     """Build the OAuth-protected MCP endpoint and browser consent routes."""
     origin, resource = oauth.config.origin, oauth.config.resource
@@ -81,6 +99,7 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
             required_scopes=[SCOPE], client_registration_options=registration, revocation_options=revocation,
         ),
         auth_server_provider=oauth,
+        middleware=[_audit_discovery],
     )
     data = GradeData(oauth.db, interval)
 
@@ -95,19 +114,19 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
             raise ToolError("The connection is no longer authorized")
         return telegram_id
 
-    @server.tool(annotations=READ_ONLY, structured_output=True)
+    @server.tool(annotations=READ_ONLY, meta=TOOL_AUTH, structured_output=True)
     async def list_grade_sheets() -> SheetsOutput:
         """List approved sheets grouped by Google Sheets file. Use sheet_id for grade and status calls."""
         caller()
         return {"workbooks": data.list_sheets()}
 
-    @server.tool(annotations=READ_ONLY, structured_output=True)
+    @server.tool(annotations=READ_ONLY, meta=TOOL_AUTH, structured_output=True)
     async def get_sheet_status(sheet_id: SheetId) -> StatusOutput:
         """Get one sheet's layout, cached record count and last successful fetch in UTC."""
         caller()
         return {"sheet": data.sheet_status(sheet_id)}
 
-    @server.tool(annotations=READ_ONLY, structured_output=True)
+    @server.tool(annotations=READ_ONLY, meta=TOOL_AUTH, structured_output=True)
     async def get_my_grades(sheet_ids: SheetId | SheetIds | None = None) -> GradesOutput:
         """Read your grades from cached sheets. Omit sheet_ids for all, or pass one ID or an array of IDs."""
         telegram_id = caller()
@@ -119,10 +138,11 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
         f"{uri.scheme}://{urlsplit(str(uri)).netloc}"
         for client in oauth.config.clients.values() for uri in client.redirect_uris
     }
-    callback_origins.add(f"https://{urlsplit(CHATGPT_CALLBACK).netloc}")
+    chatgpt_origin = f"https://{urlsplit(CHATGPT_CALLBACK).netloc}"
+    callback_origins.add(chatgpt_origin)
     app = server.streamable_http_app(
         stateless_http=True, json_response=True, max_request_body_size=65536,
-        transport_security=TransportSecuritySettings(allowed_hosts=[host], allowed_origins=[origin]),
+        transport_security=TransportSecuritySettings(allowed_hosts=[host], allowed_origins=[origin, chatgpt_origin]),
     )
     authorization = AuthorizationHandler(oauth)
     authenticator = ClientAuthenticator(oauth)
@@ -188,6 +208,11 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
         if request.headers.getlist("host") != [host]:
             return Response(status_code=400)
         response = await next_handler(request)
+        if request.method == "POST" and request.url.path == "/token":
+            audit("mcp_oauth_token", http_status=int(response.status_code))
+        if request.url.path == "/mcp":
+            has_bearer = request.headers.get("authorization", "").lower().startswith("bearer ")
+            audit("mcp_http", http_status=int(response.status_code), has_bearer=has_bearer)
         response.headers.update({
             "Cache-Control": "no-store",
             "Pragma": "no-cache",

@@ -39,6 +39,9 @@ EVENTS = frozenset(
         "members_granted",
         "member_revoked",
         "user_removed",
+        "mcp_oauth_token",
+        "mcp_http",
+        "mcp_discovery",
     }
 )
 NUMBERS = frozenset(
@@ -54,12 +57,15 @@ NUMBERS = frozenset(
         "retry_after",
         "attempt",
         "count",
+        "http_status",
     }
 )
 ENUMS = {
     "mode": {"scheduled", "manual"},
     "result": {"approved", "rejected"},
     "error": {"timeout", "network", "telegram", "database", "sheet", "validation", "internal"},
+    "mcp_method": {"initialize", "server/discover", "tools/list"},
+    "mcp_result": {"ok", "failed"},
 }
 logger = logging.getLogger("gradebot.audit")
 
@@ -93,7 +99,7 @@ def safe_fields(fields: object) -> dict[str, int | float | bool | str]:
                 or (type(value) is float and math.isfinite(value))
             )
         )
-        or (key == "proxy" and type(value) is bool)
+        or (key in {"proxy", "has_bearer"} and type(value) is bool)
         or (key in ENUMS and isinstance(value, str) and value in ENUMS[key])
     }
 
