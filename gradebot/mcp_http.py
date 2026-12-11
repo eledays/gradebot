@@ -1,15 +1,11 @@
 """Streamable HTTP tools, OAuth endpoints, and the browser consent flow."""
 
 import asyncio
-import base64
 import re
-import secrets
-import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from importlib.resources import files
 from typing import Annotated, Any
-from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
+from urllib.parse import urlsplit
 
 import uvicorn
 from mcp.server import MCPServer
@@ -29,24 +25,21 @@ from pydantic import AnyHttpUrl, Field
 from starlette.applications import Starlette
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from typing_extensions import TypedDict
 
 from .logging_setup import audit
 from .mcp_auth import (
     CHATGPT_CALLBACK,
-    CODE_LIFETIME,
-    REQUEST_LIFETIME,
     SCOPE,
     SECRET_PATTERN,
     McpOAuth,
-    approval_key,
-    approval_label,
     digest,
 )
 from .mcp_data import GradeData, GradeResult, SheetStatus, WorkbookInfo
-from .messages import messages
+from .web.consent import BrowserConsent
+from .web.forms import form_request, oauth_form, unique_fields
 
 SheetId = Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]
 SheetIds = Annotated[list[SheetId], Field(min_length=1, max_length=100)]
@@ -164,7 +157,7 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
     async def authorize(request: Request) -> Response:
         """Reject ambiguous requests and require an exact redirect and S256 challenge."""
         params = request.query_params
-        if len(request.scope["query_string"]) > 8192 or not _unique(params.multi_items()):
+        if len(request.scope["query_string"]) > 8192 or not unique_fields(params.multi_items()):
             return JSONResponse({"error": "invalid_request"}, status_code=400)
         challenge = params.get("code_challenge", "")
         if params.get("code_challenge_method") != "S256" or not re.fullmatch(SECRET_PATTERN, challenge):
@@ -183,7 +176,7 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
 
     async def token(request: Request) -> Response:
         """Validate OAuth form bounds and the target resource before SDK token exchange."""
-        form = await _oauth_form(request)
+        form = await oauth_form(request)
         if form is None:
             return JSONResponse({"error": "invalid_request"}, status_code=400)
         if form.get("resource", resource) not in resource_urls:
@@ -195,15 +188,15 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
             configured = await oauth.get_client(form.get("client_id", ""))
             if configured is not None and form.get("redirect_uri") not in [str(uri) for uri in configured.redirect_uris]:
                 return JSONResponse({"error": "invalid_grant"}, status_code=400)
-        return await token_handler.handle(_form_request(request, form))
+        return await token_handler.handle(form_request(request, form))
 
     async def revoke(request: Request) -> Response:
         """Validate the same form limits before revoking a connection."""
-        form = await _oauth_form(request)
+        form = await oauth_form(request)
         if form is None:
             return JSONResponse({"error": "invalid_request"}, status_code=400)
         form.setdefault("client_secret", "")
-        return await revocation_handler.handle(_form_request(request, form))
+        return await revocation_handler.handle(form_request(request, form))
 
     async def guard(request: Request, next_handler: Callable[[Request], Awaitable[Response]]) -> Response:
         """Require the public host and prevent storage, referrer and framing of sensitive responses."""
@@ -251,202 +244,6 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
     app.router.redirect_slashes = False
     app.add_middleware(BaseHTTPMiddleware, dispatch=guard)
     return app
-
-
-def _unique(params: list[tuple[str, str]]) -> bool:
-    """Reject duplicate keys so validation and downstream OAuth parsing agree."""
-    return len(params) == len({key for key, _ in params})
-
-
-async def _form_fields(request: Request) -> dict[str, str] | None:
-    """Read a bounded URL-encoded form with unique field names."""
-    if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/x-www-form-urlencoded":
-        return None
-    raw = bytearray()
-    async for chunk in request.stream():
-        if len(raw) + len(chunk) > 8192:
-            return None
-        raw.extend(chunk)
-    try:
-        pairs = parse_qsl(raw.decode("ascii"), keep_blank_values=True, strict_parsing=True,
-                          max_num_fields=20, errors="strict")
-        return dict(pairs) if _unique(pairs) else None
-    except ValueError:
-        return None
-
-
-async def _oauth_form(request: Request) -> dict[str, str] | None:
-    """Read OAuth fields and reject conflicting client credentials."""
-    values = await _form_fields(request)
-    if values is None:
-        return None
-    try:
-        auth_header = request.headers.get("authorization", "")
-        if auth_header:
-            if not auth_header.startswith("Basic ") or "client_secret" in values:
-                return None
-            credentials = base64.b64decode(auth_header[6:], validate=True).decode("utf-8")
-            client, separator, _ = credentials.partition(":")
-            if not separator or values.setdefault("client_id", unquote(client)) != unquote(client):
-                return None
-        return values
-    except ValueError:
-        return None
-
-
-def _form_request(request: Request, form: dict[str, str]) -> Request:
-    """Give the SDK the exact form already validated by the OAuth endpoint."""
-    async def receive() -> dict[str, object]:
-        """Replay the validated URL-encoded body once."""
-        return {"type": "http.request", "body": urlencode(form).encode(), "more_body": False}
-
-    return Request(request.scope, receive)
-
-
-class BrowserConsent:
-    """Join the original OAuth browser to a Telegram confirmation."""
-
-    def __init__(self, oauth: McpOAuth) -> None:
-        """Use one fixed origin for redirects and for the consent POST."""
-        self.oauth = oauth
-
-    def routes(self) -> list[Route]:
-        """Serve the browser handoff and same-browser completion."""
-        return [
-            Route("/mcp/connect", self.begin),
-            Route("/mcp/connect.css", self.style),
-            Route("/mcp/connect.js", self.script),
-            Route("/mcp/connect/{request_id}/status", self.status),
-            Route("/mcp/connect/{request_id}", self.finish, methods=["GET", "POST"]),
-        ]
-
-    async def begin(self, request: Request) -> Response:
-        """Consume the handoff and redirect to a URL that carries no secret."""
-        bootstrap = request.query_params.get("request", "")
-        if not re.fullmatch(SECRET_PATTERN, bootstrap):
-            return _page("web_expired", status=410)
-        browser_secret = secrets.token_urlsafe(32)
-        request_id = self.oauth.db.open_mcp_request(digest(bootstrap), digest(browser_secret),
-                                                    digest(approval_key(browser_secret)))
-        if request_id is None:
-            return _page("web_expired", status=410)
-        response = RedirectResponse(f"/mcp/connect/{request_id}", status_code=303)
-        response.set_cookie(_cookie(request_id), browser_secret, max_age=REQUEST_LIFETIME,
-                            httponly=True, secure=True, samesite="lax")
-        return response
-
-    async def status(self, request: Request) -> Response:
-        """Poll only the current browser's approval, without disclosing any identity."""
-        request_id, secret = _browser_credentials(request)
-        row = self.oauth.db.mcp_browser_request(request_id, digest(secret)) if secret else None
-        if row is None:
-            return JSONResponse({"ready": False}, status_code=410)
-        return JSONResponse({"ready": row["user_id"] is not None or bool(row["denied"])})
-
-    async def finish(self, request: Request) -> Response:
-        """Show the one-time Telegram link or issue a PKCE-bound authorization code."""
-        request_id, browser_secret = _browser_credentials(request)
-        if not browser_secret:
-            return _page("web_expired", status=410)
-        if request.method == "POST":
-            origins = request.headers.getlist("origin")
-            # Browsers can send Origin: null on a navigation under Referrer-Policy: no-referrer.
-            if origins not in ([], ["null"], [self.oauth.config.origin]):
-                return Response(status_code=403)
-            form = await _form_fields(request)
-            token = form.get("csrf", "") if form is not None else ""
-            if not re.fullmatch(r"[a-f0-9]{64}", token) or not secrets.compare_digest(token, _csrf_token(browser_secret)):
-                return Response(status_code=403)
-        browser_hash = digest(browser_secret)
-        row = self.oauth.db.mcp_browser_request(request_id, browser_hash)
-        client_name = self.oauth.client_name(row["client_id"], row["client_key"]) if row else None
-        if row is None or client_name is None:
-            return _page("web_expired", status=410)
-        if request.method == "POST":
-            fields = {"state": row["state"], "iss": self.oauth.config.issuer}
-            if row["denied"] and self.oauth.db.discard_mcp_denial(request_id, browser_hash):
-                fields["error"] = "access_denied"
-            elif row["user_id"] is not None:
-                code = secrets.token_urlsafe(32)
-                if not self.oauth.db.issue_mcp_code(
-                    request_id, browser_hash, row["client_key"], digest(code), int(time.time()) + CODE_LIFETIME,
-                ):
-                    return _page("web_expired", status=410)
-                fields["code"] = code
-            else:
-                return self._consent_page(request_id, browser_secret, client_name)
-            response = RedirectResponse(construct_redirect_uri(row["redirect_uri"], **fields), status_code=303)
-            response.delete_cookie(_cookie(request_id), secure=True, httponly=True, samesite="lax")
-            return response
-        if row["user_id"] is not None or row["denied"]:
-            return _page("web_ready", footer=_completion(request_id, browser_secret))
-        return self._consent_page(request_id, browser_secret, client_name)
-
-    def _consent_page(self, request_id: str, browser_secret: str, client: str) -> HTMLResponse:
-        """Render the link using only a validated bot name and derived challenge."""
-        challenge = approval_key(browser_secret)
-        link = f"https://t.me/{self.oauth.bot_username}?start=mcp_{challenge}"
-        code = approval_label(challenge)
-        code_label = messages.render("mcp.web_code", code=code)
-        digits = "".join(f'<span class="digit" aria-hidden="true">{digit}</span>' for digit in code)
-        open_label = messages.render("mcp.web_open")
-        footer = (
-            f'<div class="code" role="group" aria-label="{code_label}">{digits}</div>'
-            f'<a class="primary" href="{link}" target="_blank" rel="noopener noreferrer">{open_label}</a>'
-            f'{_completion(request_id, browser_secret)}'
-        )
-        return _page("web_instructions", footer=footer, client=client)
-
-    async def style(self, _: Request) -> Response:
-        """Serve the local stylesheet under the same-origin content policy."""
-        return Response(files("gradebot").joinpath("connect.css").read_bytes(), media_type="text/css")
-
-    async def script(self, _: Request) -> Response:
-        """Complete automatically in the original browser once Telegram confirms."""
-        return Response(files("gradebot").joinpath("connect.js").read_bytes(), media_type="text/javascript")
-
-
-def _browser_credentials(request: Request) -> tuple[str, str]:
-    """Read one well-formed host-only cookie for the current request."""
-    request_id = request.path_params["request_id"]
-    if not re.fullmatch(r"[A-Za-z0-9_-]{16}", request_id):
-        return "", ""
-    secret = request.cookies.get(_cookie(request_id), "")
-    return request_id, secret if re.fullmatch(SECRET_PATTERN, secret) else ""
-
-
-def _cookie(request_id: str) -> str:
-    """Allow multiple consent tabs without letting them share a credential."""
-    return f"__Host-gradebot-{request_id}"
-
-
-def _csrf_token(browser_secret: str) -> str:
-    """Derive a form-only token distinct from the browser cookie and Telegram challenge."""
-    return digest("gradebot-consent-csrf:" + browser_secret)
-
-
-def _completion(request_id: str, browser_secret: str) -> str:
-    """Render the same browser-bound POST for manual and automatic completion."""
-    label = messages.render("mcp.web_continue")
-    return (
-        f'<form id="consent" method="post" action="/mcp/connect/{request_id}">'
-        f'<input type="hidden" name="csrf" value="{_csrf_token(browser_secret)}">'
-        f'<button type="submit" class="secondary">{label}</button></form>'
-        '<script src="/mcp/connect.js" defer></script>'
-    )
-
-
-def _page(key: str, *, status: int = 200, footer: str = "", **values: str) -> HTMLResponse:
-    """Render consent copy with escaped dynamic values and no external assets."""
-    title = messages.render("mcp.web_expired_title" if status == 410 else "mcp.web_title")
-    body = messages.render(f"mcp.{key}", **values)
-    return HTMLResponse(
-        '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        '<link rel="stylesheet" href="/mcp/connect.css">'
-        f"<title>{title}</title></head><body><main><h1>{title}</h1><p>{body}</p>{footer}</main></body></html>",
-        status_code=status,
-    )
 
 
 class _EmbeddedServer(uvicorn.Server):
