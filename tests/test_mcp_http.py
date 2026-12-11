@@ -2,16 +2,13 @@
 
 import asyncio
 import base64
-import json
 import re
 import socket
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
@@ -267,40 +264,13 @@ def test_mcp_rejects_unsafe_bind_addresses(host: str) -> None:
         McpConfig.parse(ORIGIN, "8090", "[]", bind_host=host)
 
 
-def _chatgpt_metadata_session(**changes: object) -> tuple[SimpleNamespace, list[str]]:
-    """Respond to the single allowed metadata URL with ChatGPT's published auth methods."""
-    payload = {
-        "client_id": CHATGPT_CLIENT_ID,
-        "redirect_uris": [CHATGPT_CALLBACK],
-        "token_endpoint_auth_method": "private_key_jwt",
-        "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
-        "response_types": ["code"],
-        "grant_types": ["authorization_code", "refresh_token"],
-    } | changes
-    urls: list[str] = []
-
-    async def chunks(_: int) -> AsyncIterator[bytes]:
-        """Stream the synthetic JSON document like aiohttp would."""
-        yield json.dumps(payload).encode()
-
-    @asynccontextmanager
-    async def get(url: str, *, allow_redirects: bool, timeout: object) -> AsyncIterator[SimpleNamespace]:
-        """Record fetches without ever using production account or network data."""
-        urls.append(url)
-        assert url == CHATGPT_CLIENT_ID and not allow_redirects
-        yield SimpleNamespace(status=200, content=SimpleNamespace(iter_chunked=chunks))
-
-    return SimpleNamespace(get=get), urls
-
-
 async def test_chatgpt_cimd_login_without_static_client(oauth: McpOAuth) -> None:
-    """Register ChatGPT from its stable document, authorize in Telegram and exchange without a secret."""
-    metadata_session, fetches = _chatgpt_metadata_session()
+    """Authorize the built-in ChatGPT client without a secret or outbound metadata requests."""
     config = McpConfig.parse(ORIGIN, "8090", "")
     assert config.clients == {}
     db = oauth.db
     db.register(500, "Новый Студент")
-    automatic = McpOAuth(db, config, oauth.bot_username, session=metadata_session)
+    automatic = McpOAuth(db, config, oauth.bot_username)
     dispatcher, bot = _dispatch(automatic)
     app = create_mcp_app(automatic, 60)
     async with AsyncClient(transport=ASGITransport(app), base_url=ORIGIN) as client:
@@ -319,20 +289,26 @@ async def test_chatgpt_cimd_login_without_static_client(oauth: McpOAuth) -> None
         exchange = await _code_exchange(client, code, client_id=CHATGPT_CLIENT_ID, redirect_uri=CHATGPT_CALLBACK)
         assert exchange.status_code == 200
         tokens = exchange.json()
-        # A live access token and the Telegram connection label survive a cold metadata cache.
+        # A live access token and the Telegram connection label survive a restart.
         cold = McpOAuth(db, config, oauth.bot_username)
         assert await cold.load_access_token(tokens["access_token"]) is not None
-        assert fetches == [CHATGPT_CLIENT_ID]
         assert db.block(500)
         assert await cold.load_access_token(tokens["access_token"]) is None
 
 
-async def test_chatgpt_cimd_rejects_untrusted_metadata_and_caches_failure(oauth: McpOAuth) -> None:
-    """Do not follow client-supplied URLs or allow an unexpected callback from a fetched document."""
-    metadata_session, fetches = _chatgpt_metadata_session(redirect_uris=["https://other.test/callback"])
-    automatic = McpOAuth(oauth.db, oauth.config, oauth.bot_username, session=metadata_session)
-    assert await automatic.get_client("https://other.test/client.json") is None
-    assert fetches == []
-    assert await automatic.get_client(CHATGPT_CLIENT_ID) is None
-    assert await automatic.get_client(CHATGPT_CLIENT_ID) is None
-    assert fetches == [CHATGPT_CLIENT_ID]
+async def test_chatgpt_cimd_accepts_only_the_registered_id_and_callback(oauth: McpOAuth) -> None:
+    """Keep the built-in registration bound to OpenAI's exact client ID and redirect."""
+    app = create_mcp_app(oauth, 60)
+    params = {
+        "client_id": CHATGPT_CLIENT_ID, "redirect_uri": CHATGPT_CALLBACK,
+        "code_challenge": CHALLENGE, "code_challenge_method": "S256",
+        "response_type": "code", "resource": ORIGIN + "/mcp",
+    }
+    async with AsyncClient(transport=ASGITransport(app), base_url=ORIGIN) as client:
+        for change in (
+            {"client_id": "https://other.test/client.json"},
+            {"redirect_uri": "https://other.test/callback"},
+        ):
+            response = await client.get("/authorize", params=params | change)
+            assert response.status_code == 400
+            assert "location" not in response.headers
