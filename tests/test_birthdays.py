@@ -16,6 +16,7 @@ from gradebot.birthdays import Birthday, BirthdayError, parse_birthdays
 from gradebot.bot import create_router
 from gradebot.db import Database
 from gradebot.monitor import Monitor
+from gradebot.schema import SCHEMA_VERSION
 
 MOSCOW = ZoneInfo("Europe/Moscow")
 
@@ -255,6 +256,8 @@ def test_v2_database_migration(tmp_path):
     db.close()
     with sqlite3.connect(path) as connection:
         connection.executescript("""
+            DROP TRIGGER mcp_profile_name_changed;
+            DROP TABLE mcp_profiles;
             DROP TABLE birthday_events;
             DROP TABLE birthdays;
             ALTER TABLE users DROP COLUMN birthday_public;
@@ -270,7 +273,7 @@ def test_v2_database_migration(tmp_path):
     try:
         assert reopened.birthday_preferences(1) == (True, True)
         assert reopened.birthday_count() == 0
-        assert reopened.all("PRAGMA user_version")[0][0] == 4
+        assert reopened.all("PRAGMA user_version")[0][0] == SCHEMA_VERSION
         assert tuple(reopened.birthday_reminders(1)) == (1, 1, 1, 5, 24)
     finally:
         reopened.close()

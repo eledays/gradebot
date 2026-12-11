@@ -14,7 +14,7 @@ from .logging_setup import audit
 from .messages import messages
 from .presentation import bold, create_view, paginate, table_link
 from .schema import initialize_database
-from .sheets import Sheet, SheetError, sheet_url
+from .sheets import Sheet, SheetError, sheet_url, tokens
 from .structure import (
     LEGACY_TITLE_SEPARATOR,
     TITLE_SEPARATOR,
@@ -814,6 +814,42 @@ class Database:
                         "JOIN workbooks w ON w.id=s.workbook_id "
                         "LEFT JOIN sheet_cache c ON c.sheet_id=s.id "
                         "WHERE s.status='approved' ORDER BY s.id")
+
+    def verify_mcp_profile(self, local_id: int) -> bool:
+        """Verify the current name and reserve its normalized identity for one account."""
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            user = self.conn.execute("SELECT telegram_id,name FROM users WHERE id=?", (local_id,)).fetchone()
+            if user is None or not self.authorized(user["telegram_id"]):
+                return False
+            key = json.dumps(sorted(tokens(user["name"]).items()), ensure_ascii=False)
+            return bool(self.conn.execute(
+                "INSERT INTO mcp_profiles(user_id,name_key) VALUES(?,?) ON CONFLICT DO NOTHING",
+                (local_id, key),
+            ).rowcount or self.conn.execute(
+                "SELECT 1 FROM mcp_profiles WHERE user_id=? AND name_key=?", (local_id, key),
+            ).fetchone())
+
+    def mcp_profile(self, telegram_id: int) -> sqlite3.Row | None:
+        """Return a verified, active profile only while it can use the bot."""
+        if not self.authorized(telegram_id):
+            return None
+        return self.conn.execute(
+            "SELECT u.id,u.name FROM users u JOIN mcp_profiles p ON p.user_id=u.id WHERE u.telegram_id=?",
+            (telegram_id,),
+        ).fetchone()
+
+    def mcp_sheet_rows(self, sheet_ids: Sequence[int] | None, *, include_cache: bool) -> list[sqlite3.Row]:
+        """Read approved sheet metadata and optionally the matching cache in one query."""
+        cache_rows = "c.rows" if include_cache else "NULL"
+        filter_ids = "" if sheet_ids is None else f" AND s.id IN ({','.join('?' for _ in sheet_ids)})"
+        return self.all(
+            f"SELECT s.*,w.title AS workbook_title,c.fetched_at,{cache_rows} AS cache_rows,"
+            "COALESCE(st.invalid,0) AS invalid FROM sheets s JOIN workbooks w ON w.id=s.workbook_id "
+            "LEFT JOIN sheet_cache c ON c.sheet_id=s.id LEFT JOIN sheet_structure st ON st.sheet_id=s.id "
+            f"WHERE s.status='approved'{filter_ids} ORDER BY w.id,s.id",
+            () if sheet_ids is None else sheet_ids,
+        )
 
     def cached_rows(self, sheet_id: int) -> str | None:
         """Return serialized rows for a sheet, if cached."""
