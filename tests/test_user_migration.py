@@ -89,7 +89,7 @@ def test_cli_user_removal_requires_confirmation_and_cleans_references(
         db.execute("INSERT INTO settings VALUES('admin','999')")
         db.register(123, "Example User")
         local_id = db.all("SELECT id FROM users WHERE telegram_id=123")[0][0]
-        db.execute("INSERT INTO name_requests VALUES(123,'Another Name',0)")
+        db.execute("INSERT INTO name_requests(user_id,name,created_at) VALUES(123,'Another Name',0)")
         db.execute("INSERT INTO registration_drafts VALUES(123,'token')")
         db.execute("INSERT INTO views(id,owner,pages) VALUES('view',123,'[]')")
         db.execute("INSERT INTO views(id,owner,pages,admin) "
@@ -128,3 +128,25 @@ def test_cli_user_removal_requires_confirmation_and_cleans_references(
     finally:
         db.close()
     assert "Cancelled" in capsys.readouterr().out
+
+
+def test_pending_name_request_survives_v7_upgrade_without_reusing_old_buttons(tmp_path):
+    path = str(tmp_path / "upgrade.sqlite3")
+    db = Database(path)
+    try:
+        db.register(123, "Fixture Member")
+        db.execute("ALTER TABLE name_requests DROP COLUMN decision_token")
+        db.execute("INSERT INTO name_requests VALUES(?, ?, ?)", (123, "Requested Member", 1))
+        db.execute("PRAGMA user_version=7")
+    finally:
+        db.close()
+
+    for _ in range(2):
+        reopened = Database(path)
+        try:
+            assert reopened.name_request(123) == "Requested Member"
+            assert not reopened.decide_name_request(123, "", approve=True)
+            assert reopened.member_name(123) == "Fixture Member"
+            assert reopened.all("PRAGMA user_version")[0][0] == SCHEMA_VERSION
+        finally:
+            reopened.close()

@@ -262,6 +262,7 @@ def test_v2_database_migration(tmp_path):
             DROP TABLE mcp_requests;
             DROP TABLE birthday_events;
             DROP TABLE birthdays;
+            ALTER TABLE name_requests DROP COLUMN decision_token;
             ALTER TABLE users DROP COLUMN birthday_public;
             ALTER TABLE users DROP COLUMN birthday_greeting;
             ALTER TABLE users DROP COLUMN reminder_early;

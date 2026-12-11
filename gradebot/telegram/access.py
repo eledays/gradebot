@@ -156,7 +156,7 @@ async def requested_name(message: Message, ctx: BotContext, state: FSMContext) -
     if not valid_name(name):
         await message.answer(messages.render("registration.invalid_name"))
         return
-    ctx.db.request_name(message.from_user.id, name)
+    token = ctx.db.request_name(message.from_user.id, name)
     await state.clear()
     await message.answer(messages.render("replies.requested_name_1"))
     user_id = message.from_user.id
@@ -176,10 +176,10 @@ async def requested_name(message: Message, ctx: BotContext, state: FSMContext) -
             inline_keyboard=[
                 [
                     InlineKeyboardButton(
-                        text=messages.render("actions.approve"), callback_data=f"name_approve:{message.from_user.id}"
+                        text=messages.render("actions.approve"), callback_data=f"name_approve:{user_id}:{token}"
                     ),
                     InlineKeyboardButton(
-                        text=messages.render("actions.reject"), callback_data=f"name_reject:{message.from_user.id}"
+                        text=messages.render("actions.reject"), callback_data=f"name_reject:{user_id}:{token}"
                     ),
                 ]
             ]
@@ -192,18 +192,14 @@ async def approve_name(callback: CallbackQuery, ctx: BotContext) -> None:
     if callback.from_user.id != ctx.db.admin_id():
         await callback.answer(messages.render("replies.approve_name_1"), show_alert=True)
         return
-    action, raw_id = callback.data.split(":")
+    action, raw_id, *revision = callback.data.split(":")
+    approve = action == "name_approve"
     user_id = int(raw_id)
-    requested = ctx.db.name_request(user_id)
-    if requested is None or not ctx.db.authorized(user_id):
+    if (not revision or user_id >= 2**63
+            or not ctx.db.decide_name_request(user_id, revision[0], approve=approve)):
         await callback.answer(messages.render("replies.approve_name_2"), show_alert=True)
         return
-    if action == "name_approve":
-        ctx.db.change_name(user_id, requested)
-        result = "Смена ФИО одобрена"
-    else:
-        ctx.db.discard_name_request(user_id)
-        result = "Смена ФИО отклонена"
+    result = messages.render("replies.name_approved" if approve else "replies.name_rejected")
     await callback.answer(result)
     await callback.bot.send_message(user_id, result)
     if isinstance(callback.message, Message):

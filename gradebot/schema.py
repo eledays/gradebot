@@ -14,7 +14,7 @@ from .structure import (
     workbook_url,
 )
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 def initialize_database(conn: sqlite3.Connection) -> None:
@@ -123,6 +123,11 @@ def initialize_database(conn: sqlite3.Connection) -> None:
             conn.execute("PRAGMA user_version=6")
     if version < 7:
         _migrate_mcp_users(conn)
+    if version < 8:
+        with conn:
+            conn.execute("BEGIN")
+            conn.execute("ALTER TABLE name_requests ADD COLUMN decision_token TEXT")
+            conn.execute("PRAGMA user_version=8")
     # Migrate CSV URLs without producing duplicate logical sheets.
     with conn:
         conn.execute("CREATE INDEX IF NOT EXISTS sheets_workbook_status ON sheets(workbook_id,status)")

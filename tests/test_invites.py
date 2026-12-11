@@ -45,3 +45,16 @@ def test_registration_filter_does_not_use_sqlite_from_worker_thread(tmp_path):
         assert inspect.iscoroutinefunction(handler.filters[0].callback)
     finally:
         db.close()
+
+
+def test_grant_supersedes_incomplete_signup(tmp_path):
+    db = Database(str(tmp_path / 'signup.sqlite3'))
+    try:
+        token = db.create_invitation()
+        assert db.begin_join(123, token)
+        db.grant_members([(123, "", "First Member")])
+        assert not db.has_join_draft(123)
+        assert not db.join(123, "", "Other Member", token)
+        assert db.member_name(123) == "First Member"
+    finally:
+        db.close()

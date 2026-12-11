@@ -88,7 +88,7 @@ def create_router(
     router.message.register(access.cancel, Command("cancel"))
     router.message.register(access.name_command, Command("name"))
     router.message.register(access.requested_name, Dialog.requested_name, F.text, ~F.text.startswith("/"))
-    router.callback_query.register(access.approve_name, F.data.regexp("^name_(approve|reject):[0-9]+$"))
+    router.callback_query.register(access.approve_name, F.data.regexp("^name_(approve|reject):[0-9]+(:[a-f0-9]{24})?$"))
     router.message.register(grades.grades, Command("grades"))
     router.message.register(grades.grades, F.text == messages.render("menu.grades"))
     router.message.register(grades.subject_command, Command("subject"))

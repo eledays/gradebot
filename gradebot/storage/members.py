@@ -1,3 +1,4 @@
+import secrets
 import sqlite3
 import time
 from collections.abc import Iterable
@@ -45,8 +46,6 @@ class MemberStore(Connection):
 
     def create_invitation(self, lifetime: int = 86400) -> str:
         """Create an expiring shared invitation token."""
-        import secrets
-
         token = secrets.token_urlsafe(24)
         self.execute("INSERT INTO invitations VALUES(?,?)", (token, time.time() + lifetime))
         return token
@@ -59,7 +58,7 @@ class MemberStore(Connection):
 
     def begin_join(self, user_id: int, token: str) -> bool:
         """Save a pending invitation for name entry."""
-        if self.blocked(user_id) or not self.invitation_valid(token):
+        if self.blocked(user_id) or self.authorized(user_id) or not self.invitation_valid(token):
             return False
         self.execute(
             "INSERT INTO registration_drafts VALUES(?,?) ON CONFLICT(user_id) "
@@ -71,11 +70,10 @@ class MemberStore(Connection):
     def join(self, user_id: int, username: str | None, name: str, token: str) -> bool:
         """Activate a member after validating the invitation again."""
         with self.conn:
-            if self.blocked(user_id) or not self.invitation_valid(token):
+            if self.blocked(user_id) or self.authorized(user_id) or not self.invitation_valid(token):
                 return False
             self.conn.execute(
-                "INSERT INTO members(id,name,username) VALUES(?,?,?) "
-                "ON CONFLICT(id) DO UPDATE SET name=excluded.name,username=excluded.username",
+                "INSERT INTO members(id,name,username) VALUES(?,?,?)",
                 (user_id, name, username or ""),
             )
             self._save_name(user_id, name)
@@ -84,20 +82,34 @@ class MemberStore(Connection):
 
     def change_name(self, user_id: int, name: str) -> bool:
         """Update a member name and clear stale grade comparisons."""
-        with self.conn:
+        with nullcontext() if self.conn.in_transaction else self.conn:
             result = self.conn.execute("UPDATE members SET name=? WHERE id=?", (name, user_id))
             if result.rowcount:
                 self._save_name(user_id, name)
                 self.conn.execute("DELETE FROM name_requests WHERE user_id=?", (user_id,))
         return bool(result.rowcount)
 
-    def request_name(self, user_id: int, name: str) -> None:
-        """Save a name change request for administrator review."""
+    def request_name(self, user_id: int, name: str) -> str:
+        """Replace the pending request and invalidate buttons for earlier names."""
+        token = secrets.token_hex(12)
         self.execute(
-            "INSERT INTO name_requests VALUES(?,?,?) ON CONFLICT(user_id) "
-            "DO UPDATE SET name=excluded.name,created_at=excluded.created_at",
-            (user_id, name, time.time()),
+            "INSERT INTO name_requests(user_id,name,created_at,decision_token) VALUES(?,?,?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET name=excluded.name,created_at=excluded.created_at,"
+            "decision_token=excluded.decision_token",
+            (user_id, name, time.time(), token),
         )
+        return token
+
+    def decide_name_request(self, user_id: int, token: str, *, approve: bool) -> bool:
+        """Consume only the reviewed request and apply its decision in the same transaction."""
+        with self.conn:
+            row = self.conn.execute(
+                "DELETE FROM name_requests WHERE user_id=? AND decision_token=? RETURNING name",
+                (user_id, token),
+            ).fetchone()
+            if row is None or not self.authorized(user_id):
+                return False
+            return not approve or self.change_name(user_id, row["name"])
 
     def block(self, user_id: int) -> bool:
         """Prevent a user from joining and clear their private data."""
@@ -116,6 +128,7 @@ class MemberStore(Connection):
         with self.conn:
             for user_id, username, name in entries:
                 count += 1
+                self.conn.execute("DELETE FROM registration_drafts WHERE user_id=?", (user_id,))
                 self.conn.execute(
                     "INSERT INTO members VALUES(?,?,?) ON CONFLICT(id) "
                     "DO UPDATE SET name=excluded.name,username=excluded.username",

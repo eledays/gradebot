@@ -122,7 +122,17 @@ async def test_name_request_shows_admin_profile_and_both_names(app):
     assert "Петров Петр" in method.text
     assert "@ivanov" in method.text
     assert "tg://user?id=123" in method.text
-    assert method.reply_markup.inline_keyboard[0][0].callback_data == "name_approve:123"
+    first_button = method.reply_markup.inline_keyboard[0][0].callback_data
+    assert first_button.startswith("name_approve:123:")
+    await app.send("/name", 123)
+    await app.send("Сидоров Семен", 123)
+    current_button = app.bot.session.await_args.args[1].reply_markup.inline_keyboard[0][0].callback_data
+    await app.click(first_button)
+    assert app.db.member_name(123) == "Иванов Иван"
+    assert app.db.name_request(123) == "Сидоров Семен"
+    await app.click(current_button)
+    assert app.db.member_name(123) == "Сидоров Семен"
+    assert app.db.name_request(123) is None
 
 
 async def test_revocation_clears_private_data_and_blocks_old_pages(app):
