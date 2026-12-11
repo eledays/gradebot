@@ -224,7 +224,7 @@ async def test_upcoming_birthdays_send_five_and_attach_full_visible_roster(app, 
                Birthday("Первый Студент", 1, 1), Birthday("Второй Студент", 1, 2),
                Birthday("Третий Студент", 1, 11), Birthday("Редкий Юбиляр", 2, 29)]
     app.db.replace_birthdays([*reversed(visible), Birthday("Петров Пётр", 1, 1)])
-    monkeypatch.setattr("gradebot.bot.datetime", SimpleNamespace(now=lambda tz: datetime(2026, 12, 31, tzinfo=tz)))
+    monkeypatch.setattr("gradebot.telegram.preferences.datetime", SimpleNamespace(now=lambda tz: datetime(2026, 12, 31, tzinfo=tz)))
 
     await app.send("/upcoming", 123)
 

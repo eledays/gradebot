@@ -136,8 +136,8 @@ def dialog_bot(tmp_path, monkeypatch):
     async def tabs(session, url):
         return [{"name": "Лист 1", "url": url}]
 
-    monkeypatch.setattr("gradebot.bot.discover_sheets", tabs)
-    monkeypatch.setattr("gradebot.bot.fetch_sheet", AsyncMock(return_value=[["ФИО", "С1"], ["Иванов Иван", "5"]]))
+    monkeypatch.setattr("gradebot.telegram.workbooks.discover_sheets", tabs)
+    monkeypatch.setattr("gradebot.telegram.workbooks.fetch_sheet", AsyncMock(return_value=[["ФИО", "С1"], ["Иванов Иван", "5"]]))
     harness = Harness()
     harness.db, harness.bot, harness.monitor, harness.dispatcher = db, bot, monitor, dispatcher
     yield harness
@@ -192,7 +192,7 @@ async def test_add_keeps_title_and_link_state_after_parse_error(dialog_bot, monk
     h.db.register(999, "Иванов Иван")
     discover = AsyncMock(side_effect=[SheetError("not CSV"), [{
         "name": "Лист 1", "url": "https://docs.google.com/spreadsheets/d/id/edit#gid=0"}]])
-    monkeypatch.setattr("gradebot.bot.discover_sheets", discover)
+    monkeypatch.setattr("gradebot.telegram.workbooks.discover_sheets", discover)
     await h.send("/add", 999)
     assert await h.state(999) == Dialog.link.state
     await h.send("https://docs.google.com/spreadsheets/d/id/edit", 999)
@@ -219,7 +219,7 @@ async def test_suggest_saves_pending_and_notifies_admin(dialog_bot, monkeypatch)
     h = dialog_bot
     h.db.register(123, "Иванов Иван")
     monkeypatch.setattr(
-        "gradebot.bot.fetch_sheet", AsyncMock(return_value=Sheet([["ФИО", "С1"], ["Иванов Иван", "5"]]))
+        "gradebot.telegram.workbooks.fetch_sheet", AsyncMock(return_value=Sheet([["ФИО", "С1"], ["Иванов Иван", "5"]]))
     )
     await h.send("/suggest")
     await h.send("https://docs.google.com/spreadsheets/d/id/edit")
@@ -383,7 +383,7 @@ async def test_optional_layout_and_duplicate_link_keep_dialog(dialog_bot, monkey
         "approved",
     )
     fetch = AsyncMock(return_value=[["Title"], ["Фамилия", "Имя", "С1"], ["Иванов", "Иван", "5"]])
-    monkeypatch.setattr("gradebot.bot.fetch_sheet", fetch)
+    monkeypatch.setattr("gradebot.telegram.workbooks.fetch_sheet", fetch)
     await h.send("/add", 999)
     await h.send("https://docs.google.com/spreadsheets/d/id/edit", 999)
     await h.send("/layout 2 | 1,2", 999)
@@ -587,7 +587,7 @@ async def test_addtab_lists_workbooks_and_uses_workbook_id_not_sheet_id(dialog_b
         assert "simple" in url
         return [{"name": "Лист1", "url": simple + "1"}, {"name": "Лист2", "url": simple + "2"}]
 
-    monkeypatch.setattr("gradebot.bot.discover_sheets", discover)
+    monkeypatch.setattr("gradebot.telegram.workbooks.discover_sheets", discover)
     await h.send("/addtab", 999)
     preview = h.replies()[-1]
     assert f"#{workbooks[0]['id']}: Алгебра" in preview
@@ -652,7 +652,7 @@ async def test_tables_group_workbook_tabs_without_action_buttons(dialog_bot):
 ])
 async def test_table_group_cache_status_includes_all_tabs(dialog_bot, monkeypatch, timestamps, expected):
     h = dialog_bot
-    monkeypatch.setattr("gradebot.bot.time.time", lambda: 1000)
+    monkeypatch.setattr("gradebot.telegram.grades.time.time", lambda: 1000)
     for index, timestamp in enumerate(timestamps):
         sheet_id = h.db.add_sheet(f"Алгебра - Лист {index}",
                                   f"https://docs.google.com/spreadsheets/d/algebra/edit#gid={index}",
@@ -827,7 +827,7 @@ async def test_title_taken_during_link_input_returns_to_title(dialog_bot, monkey
     await h.send("https://docs.google.com/spreadsheets/d/new/edit", 999)
     h.db.add_sheet("История", "https://docs.google.com/spreadsheets/d/other/edit", 1, (1,), 999, "approved")
     monkeypatch.setattr(
-        "gradebot.bot.fetch_sheet", AsyncMock(return_value=Sheet([["ФИО", "С1"], ["Иванов Иван", "5"]]))
+        "gradebot.telegram.workbooks.fetch_sheet", AsyncMock(return_value=Sheet([["ФИО", "С1"], ["Иванов Иван", "5"]]))
     )
     await h.send("История", 999)
     assert await h.state(999) == Dialog.title.state
@@ -939,7 +939,7 @@ async def test_table_link_acknowledges_before_fetch_and_error(dialog_bot, monkey
         assert h.replies()[-1] == "Секундочку"
         raise SheetError("Google unavailable")
 
-    monkeypatch.setattr("gradebot.bot.discover_sheets", fetch)
+    monkeypatch.setattr("gradebot.telegram.workbooks.discover_sheets", fetch)
     await h.send("/add", 999)
     await h.send("https://docs.google.com/spreadsheets/d/id/edit", 999)
     await h.send("История", 999)
@@ -1078,7 +1078,7 @@ async def test_setup_column_picker_paging_and_save(dialog_bot, monkeypatch):
 
     h = dialog_bot
     rows = [["ФИО", *[f"С{i}" for i in range(1, 13)]], ["Иванов Иван", *["5"] * 12]]
-    monkeypatch.setattr("gradebot.bot.fetch_sheet", AsyncMock(return_value=rows))
+    monkeypatch.setattr("gradebot.telegram.workbooks.fetch_sheet", AsyncMock(return_value=rows))
     await h.send("/add", 999)
     await h.send("https://docs.google.com/spreadsheets/d/id/edit", 999)
     await h.send("Матан", 999)
@@ -1107,10 +1107,10 @@ async def test_workbook_selection_and_complex_configuration(dialog_bot, monkeypa
     h = dialog_bot
     base = "https://docs.google.com/spreadsheets/d/complex/edit#gid="
     tabs = [{"name": "Квизы", "url": base + "10"}, {"name": "Семинары", "url": base + "20"}]
-    monkeypatch.setattr("gradebot.bot.discover_sheets", AsyncMock(return_value=tabs))
+    monkeypatch.setattr("gradebot.telegram.workbooks.discover_sheets", AsyncMock(return_value=tabs))
     rows = [["ФИО", "Квиз 1", "ИТОГ", "Квиз 2", "ИТОГ"],
             ["", "№1", "№2", "№1", ""], ["Иванов Иван", "1", "2,5", "3", "4"]]
-    monkeypatch.setattr("gradebot.bot.fetch_sheet", AsyncMock(return_value=rows))
+    monkeypatch.setattr("gradebot.telegram.workbooks.fetch_sheet", AsyncMock(return_value=rows))
     await h.send("/add", 999)
     await h.send(base + "10", 999)
     await h.send("Матан", 999)
@@ -1165,7 +1165,7 @@ async def test_add_tab_to_existing_workbook_uses_only_new_tabs(dialog_bot, monke
     base = "https://docs.google.com/spreadsheets/d/existing/edit#gid="
     tabs = [{"name": "Первый", "url": base + "1"}, {"name": "Второй", "url": base + "2"}]
     original = h.db.add_sheet("Матан", tabs[0]["url"], 1, (1,), 999, "approved")
-    monkeypatch.setattr("gradebot.bot.discover_sheets", AsyncMock(return_value=tabs))
+    monkeypatch.setattr("gradebot.telegram.workbooks.discover_sheets", AsyncMock(return_value=tabs))
     await h.send("/addtab", 999)
     assert await h.state(999) == Dialog.addtab_id.state
     assert f"#{original}: Матан" in h.replies()[-1]
@@ -1201,7 +1201,7 @@ async def test_add_tab_rechecks_duplicate_before_saving(dialog_bot, monkeypatch)
     base = "https://docs.google.com/spreadsheets/d/existing/edit#gid="
     tabs = [{"name": "Первый", "url": base + "1"}, {"name": "Второй", "url": base + "2"}]
     original = h.db.add_sheet("Матан", tabs[0]["url"], 1, (1,), 999, "approved")
-    monkeypatch.setattr("gradebot.bot.discover_sheets", AsyncMock(return_value=tabs))
+    monkeypatch.setattr("gradebot.telegram.workbooks.discover_sheets", AsyncMock(return_value=tabs))
     await h.send("/addtab", 999)
     await h.send(str(original), 999)
     token = (await setup_data(h))["setup_token"]
@@ -1218,7 +1218,7 @@ async def test_workbook_save_rolls_back_every_sheet_on_conflict(dialog_bot, monk
     h.db.register(123, "Иванов Иван")
     tabs = [{"name": "Первый", "url": "https://docs.google.com/spreadsheets/d/book/edit#gid=1"},
             {"name": "Второй", "url": "https://docs.google.com/spreadsheets/d/book/edit#gid=2"}]
-    monkeypatch.setattr("gradebot.bot.discover_sheets", AsyncMock(return_value=tabs))
+    monkeypatch.setattr("gradebot.telegram.workbooks.discover_sheets", AsyncMock(return_value=tabs))
     await h.send("/add", 999)
     await h.send(tabs[0]["url"], 999)
     await h.send("Матан", 999)
@@ -1244,7 +1244,7 @@ async def test_proposal_picker_selection_survives_until_admin_configuration(dial
     h.db.register(123, "Иванов Иван")
     tabs = [{"name": "Первый", "url": "https://docs.google.com/spreadsheets/d/book/edit#gid=1"},
             {"name": "Второй", "url": "https://docs.google.com/spreadsheets/d/book/edit#gid=2"}]
-    monkeypatch.setattr("gradebot.bot.discover_sheets", AsyncMock(return_value=tabs))
+    monkeypatch.setattr("gradebot.telegram.workbooks.discover_sheets", AsyncMock(return_value=tabs))
     await h.send("/suggest", 123)
     await h.send(tabs[0]["url"], 123)
     await h.send("Матан", 123)
@@ -1280,8 +1280,8 @@ async def test_compact_auto_setup_buttons_and_stale_sheet_callback(dialog_bot, m
             ["", "", "Семинар", "", "Текущая оценка"],
             ["", "", "Отсутствие", "Выход к доске", ""],
             ["1", "Боженко Станислав Павлович", "0", "2", "0,0"]]
-    monkeypatch.setattr("gradebot.bot.discover_sheets", AsyncMock(return_value=tabs))
-    monkeypatch.setattr("gradebot.bot.fetch_sheet", AsyncMock(return_value=rows))
+    monkeypatch.setattr("gradebot.telegram.workbooks.discover_sheets", AsyncMock(return_value=tabs))
+    monkeypatch.setattr("gradebot.telegram.workbooks.fetch_sheet", AsyncMock(return_value=rows))
     await h.send("/add", 999)
     await h.send(tabs[0]["url"], 999)
     await h.send("Матан", 999)
@@ -1335,7 +1335,7 @@ async def test_auto_setup_falls_back_to_short_manual_prompt(dialog_bot, monkeypa
 
     h = dialog_bot
     rows = [["Студент", "Семинар"], ["Иванов Иван", "5"]]
-    monkeypatch.setattr("gradebot.bot.fetch_sheet", AsyncMock(return_value=rows))
+    monkeypatch.setattr("gradebot.telegram.workbooks.fetch_sheet", AsyncMock(return_value=rows))
     await h.send("/add", 999)
     await h.send("https://docs.google.com/spreadsheets/d/id/edit", 999)
     await h.send("Матан", 999)
@@ -1366,7 +1366,7 @@ async def test_setup_preview_uses_one_student_row_and_bounds_values(
     h = dialog_bot
     rows = [["Фамилия", "Имя", "С1", "С2", "С3"],
             ["", "", "служебное значение"], ["Иванов", "Иван", *student_values]]
-    monkeypatch.setattr("gradebot.bot.fetch_sheet", AsyncMock(return_value=rows))
+    monkeypatch.setattr("gradebot.telegram.workbooks.fetch_sheet", AsyncMock(return_value=rows))
     await h.send("/add", 999)
     await h.send("https://docs.google.com/spreadsheets/d/id/edit", 999)
     await h.send("Матан", 999)
