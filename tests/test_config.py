@@ -99,3 +99,34 @@ def test_cli_passes_proxy_from_dotenv(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["gradebot", "run"])
     main()
     assert calls == ["socks5://127.0.0.1:1080"]
+
+
+def test_cli_passes_mcp_private_bind_address(tmp_path, monkeypatch) -> None:
+    """Enable an internal listener while retaining the public HTTPS resource URL."""
+    from gradebot.cli import main
+    from gradebot.mcp_auth import McpConfig
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DATABASE_PATH", "group.sqlite3")
+    monkeypatch.setenv("BOT_TOKEN", "fake-token")
+    monkeypatch.setenv("PROXY_URL", "")
+    monkeypatch.setenv("POLL_INTERVAL", "60")
+    monkeypatch.setenv("MCP_PORT", "8090")
+    monkeypatch.setenv("MCP_PUBLIC_ORIGIN", "https://grades.test")
+    monkeypatch.setenv("MCP_BIND_HOST", "192.168.10.25")
+    monkeypatch.setenv("MCP_CLIENTS", '[{"client_id":"test","client_name":"Test",'
+                                    '"redirect_uris":["https://client.test/callback"]}]')
+    db = Database("group.sqlite3")
+    db.execute("INSERT INTO settings VALUES('admin','999')")
+    db.close()
+    calls: list[McpConfig] = []
+
+    async def fake_run(*args: object, mcp_config: McpConfig, **kwargs: object) -> None:
+        """Capture the validated settings handed to the real runtime."""
+        calls.append(mcp_config)
+
+    monkeypatch.setattr("gradebot.bot.run_bot", fake_run)
+    monkeypatch.setattr(sys, "argv", ["gradebot", "run"])
+    main()
+    assert calls[0].bind_host == "192.168.10.25"
+    assert calls[0].resource == "https://grades.test/mcp"

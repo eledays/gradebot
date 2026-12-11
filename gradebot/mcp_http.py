@@ -396,9 +396,9 @@ class _EmbeddedServer(uvicorn.Server):
 
 @asynccontextmanager
 async def serve_mcp(oauth: McpOAuth, interval: int) -> AsyncIterator[asyncio.Task[None]]:
-    """Start a loopback-only HTTP server and release it during Telegram shutdown."""
+    """Serve MCP on the configured internal address until Telegram shutdown."""
     server = _EmbeddedServer(uvicorn.Config(
-        create_mcp_app(oauth, interval), host="127.0.0.1", port=oauth.config.port,
+        create_mcp_app(oauth, interval), host=oauth.config.bind_host, port=oauth.config.port,
         access_log=False, log_config=None, proxy_headers=False, lifespan="on",
         timeout_graceful_shutdown=5, limit_concurrency=64,
     ))

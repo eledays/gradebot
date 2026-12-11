@@ -105,6 +105,7 @@ def _main() -> None:
                         try:
                             mcp_options["mcp_config"] = McpConfig.parse(
                                 mcp_origin, os.getenv("MCP_PORT", "8090"), os.getenv("MCP_CLIENTS", ""),
+                                bind_host=os.getenv("MCP_BIND_HOST", "127.0.0.1"),
                             )
                         except ValueError as exc:
                             parser.error(str(exc))

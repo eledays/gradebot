@@ -206,17 +206,21 @@ gradebot user delete LOCAL_ID --mode block
 Интеграция включается при запуске `gradebot run`, если задан `MCP_PUBLIC_ORIGIN`.
 Контроль доступа и чтение кэша работают в том же процессе бота.
 
-1. Настройте HTTPS-прокси на отдельном домене. Передавайте на `127.0.0.1:MCP_PORT` пути
+1. Настройте HTTPS-прокси на отдельном домене. Передавайте по HTTP на `MCP_BIND_HOST:MCP_PORT` пути
    `/mcp`, `/mcp/connect*`, `/authorize`, `/token`, `/revoke`,
    `/.well-known/oauth-authorization-server` и `/.well-known/oauth-protected-resource/mcp`.
+   По умолчанию MCP слушает `127.0.0.1`. Если прокси на другой машине в доверенной локальной сети,
+   укажите в `MCP_BIND_HOST` частный IP сервера бота и разрешите подключения к порту MCP в файрволе
+   только с IP прокси. Внутренний HTTP передаёт учётные данные и ответы без шифрования.
    Сохраняйте публичный заголовок `Host`. Для маршрутов авторизации и MCP отключите запись URL,
    заголовков и тел в журнал прокси. Ограничьте частоту внешних запросов на прокси.
-2. Задайте публичный HTTPS-origin без пути, порт loopback (по умолчанию `8090`) и список
+2. Задайте публичный HTTPS-origin без пути, внутренний порт (по умолчанию `8090`) и список
    OAuth-клиентов в `MCP_CLIENTS`. Укажите точный redirect URI из настроек каждого клиента.
    Пример для клиента с PKCE, который поддерживает заранее выданный `client_id`:
 
    ```dotenv
    MCP_PUBLIC_ORIGIN=https://grades.example.org
+   MCP_BIND_HOST=127.0.0.1
    MCP_PORT=8090
    MCP_CLIENTS='[{"client_id":"my-client","client_name":"Мой MCP-клиент","redirect_uris":["https://client.example/callback"]}]'
    ```

@@ -7,6 +7,7 @@ import secrets
 import time
 from dataclasses import dataclass
 from hashlib import sha256
+from ipaddress import ip_address, ip_network
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from mcp.server.auth.provider import (
@@ -28,6 +29,7 @@ CODE_LIFETIME = 60
 ACCESS_LIFETIME = 3600
 CONNECTION_LIFETIME = 30 * 86400
 SECRET_PATTERN = r"[A-Za-z0-9_-]{43}"
+MCP_LAN_NETWORKS = tuple(map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
 
 
 def digest(value: str) -> str:
@@ -48,11 +50,12 @@ def approval_label(challenge: str) -> str:
 
 @dataclass(frozen=True)
 class McpConfig:
-    """Explicit registrants and the public HTTPS origin fronting loopback HTTP."""
+    """Explicit registrants, public HTTPS origin and internal HTTP bind address."""
 
     origin: str
     port: int
     clients: dict[str, OAuthClientInformationFull]
+    bind_host: str = "127.0.0.1"
 
     @property
     def resource(self) -> str:
@@ -69,8 +72,14 @@ class McpConfig:
         return digest(self.resource + "\n" + client.model_dump_json())
 
     @classmethod
-    def parse(cls, origin: str, port: str, registrations: str) -> "McpConfig":
+    def parse(cls, origin: str, port: str, registrations: str, *, bind_host: str = "127.0.0.1") -> "McpConfig":
         """Validate startup configuration without putting credentials in errors."""
+        try:
+            address = ip_address(bind_host.strip())
+            if not address.is_loopback and not any(address in network for network in MCP_LAN_NETWORKS):
+                raise ValueError
+        except ValueError:
+            raise ValueError("MCP_BIND_HOST должен быть конкретным loopback или частным IP-адресом") from None
         try:
             url = AnyHttpUrl(origin)
             if (url.scheme != "https" or not url.host or url.username is not None or url.password is not None
@@ -89,7 +98,7 @@ class McpConfig:
                 if client.client_id in clients:
                     raise ValueError
                 clients[client.client_id] = client
-            return cls(str(url).rstrip("/"), port_number, clients)
+            return cls(str(url).rstrip("/"), port_number, clients, bind_host=str(address))
         except (ValueError, TypeError, KeyError, AttributeError):
             raise ValueError("Проверьте настройки MCP_PUBLIC_ORIGIN, MCP_PORT и MCP_CLIENTS") from None
 

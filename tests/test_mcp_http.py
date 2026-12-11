@@ -253,16 +253,29 @@ async def test_mcp_tokens_persist_but_profile_changes_revoke_them(oauth: McpOAut
         reopened.close()
 
 
-async def test_embedded_mcp_uses_loopback_and_shuts_down(oauth: McpOAuth) -> None:
-    """Verify the actual HTTP service used by gradebot run starts and stops on loopback."""
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2"])
+async def test_embedded_mcp_uses_configured_address(oauth: McpOAuth, host: str) -> None:
+    """Verify the actual HTTP listener uses the configured address and shuts down."""
     with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
+        try:
+            reservation.bind((host, 0))
+        except OSError:
+            if host == "127.0.0.1":
+                raise
+            pytest.skip("The host has no secondary loopback address")
         port = reservation.getsockname()[1]
-    service = McpOAuth(oauth.db, replace(oauth.config, port=port), oauth.bot_username)
+    service = McpOAuth(oauth.db, replace(oauth.config, port=port, bind_host=host), oauth.bot_username)
     async with serve_mcp(service, 60) as task, AsyncClient(timeout=3, trust_env=False) as client:
         response = await client.get(
-            f"http://127.0.0.1:{port}/.well-known/oauth-authorization-server", headers={"Host": "grades.test"},
+            f"http://{host}:{port}/.well-known/oauth-authorization-server", headers={"Host": "grades.test"},
         )
         assert response.status_code == 200
         assert not task.done()
     assert task.done()
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "8.8.8.8", "host.example"])
+def test_mcp_rejects_unsafe_bind_addresses(host: str) -> None:
+    """Keep the HTTP backend off public interfaces and wildcard addresses."""
+    with pytest.raises(ValueError, match="MCP_BIND_HOST"):
+        McpConfig.parse(ORIGIN, "8090", "[]", bind_host=host)
