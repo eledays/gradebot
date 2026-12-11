@@ -12,7 +12,7 @@ from ..monitor import cache_caption, format_grades, subject_pages
 from ..presentation import bold, create_view, send_view, table_link, view_markup
 from ..structure import group_sheets
 from .context import BotContext
-from .ui import Dialog
+from .states import Dialog
 
 
 async def grades(message: Message, ctx: BotContext) -> None:

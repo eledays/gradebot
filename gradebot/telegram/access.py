@@ -17,7 +17,8 @@ from ..sheets import (
     valid_name,
 )
 from .context import BotContext
-from .ui import Dialog, given_name, menu, registration_summary
+from .states import Dialog
+from .ui import given_name, menu, registration_summary
 
 
 async def private_only(message: Message) -> None:
@@ -180,10 +181,10 @@ async def requested_name(message: Message, ctx: BotContext, state: FSMContext) -
             inline_keyboard=[
                 [
                     InlineKeyboardButton(
-                        text="Одобрить", callback_data=f"name_approve:{message.from_user.id}"
+                        text=messages.render("actions.approve"), callback_data=f"name_approve:{message.from_user.id}"
                     ),
                     InlineKeyboardButton(
-                        text="Отклонить", callback_data=f"name_reject:{message.from_user.id}"
+                        text=messages.render("actions.reject"), callback_data=f"name_reject:{message.from_user.id}"
                     ),
                 ]
             ]

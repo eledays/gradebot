@@ -11,7 +11,6 @@ from aiogram.types import (
 
 from ..columns import ColumnPickerData, column_picker
 from ..messages import messages
-from ..selection import selection_button
 from ..sheets import (
     Sheet,
     SheetError,
@@ -19,7 +18,7 @@ from ..sheets import (
     valid_name,
 )
 from .context import BotContext
-from .ui import Dialog
+from .states import Dialog
 
 
 def setup_keyboard(data: dict[str, Any]) -> InlineKeyboardMarkup:
@@ -33,10 +32,18 @@ def setup_keyboard(data: dict[str, Any]) -> InlineKeyboardMarkup:
                 )
             ],
             [
-                InlineKeyboardButton(text="Исключить столбцы", callback_data=prefix + ":details"),
-                InlineKeyboardButton(text="Исправить структуру", callback_data=prefix + ":layout"),
+                InlineKeyboardButton(
+                    text=messages.render("actions.exclude_columns"), callback_data=prefix + ":details"
+                ),
+                InlineKeyboardButton(
+                    text=messages.render("actions.edit_layout"), callback_data=prefix + ":layout"
+                ),
             ],
-            [InlineKeyboardButton(text="Пропустить лист", callback_data=prefix + ":skip")],
+            [
+                InlineKeyboardButton(
+                    text=messages.render("actions.skip_sheet"), callback_data=prefix + ":skip"
+                )
+            ],
         ]
     )
 
@@ -143,44 +150,3 @@ async def open_column_picker(
         return await message.answer(text, parse_mode="HTML", reply_markup=markup)
 
     await ctx.with_selection_icon(message.bot, send)
-
-
-def proposal_picker(
-    identifier: int, data: dict[str, Any], page: int = 0, *, check_emoji_id: str | None = None
-) -> InlineKeyboardMarkup:
-    """Build the keyboard for selecting proposal tabs."""
-    tabs, selected = data["tabs"], set(data["selected"])
-    rows = [
-        [
-            selection_button(
-                tab["name"][:50], f"ptabs:{identifier}:{i}", i in selected, check_emoji_id=check_emoji_id
-            )
-        ]
-        for i, tab in enumerate(tabs)
-        if page * 15 <= i < (page + 1) * 15
-    ]
-    pages = (len(tabs) + 14) // 15
-    if pages > 1:
-        rows.append(
-            [
-                InlineKeyboardButton(text=str(p + 1), callback_data=f"ppage:{identifier}:{p}")
-                for p in range(max(0, page - 2), min(pages, page + 3))
-            ]
-        )
-    rows.extend(
-        [
-            [
-                InlineKeyboardButton(
-                    text="Снять выделение" if len(selected) == len(tabs) else "Выбрать все",
-                    callback_data=f"ptabs:{identifier}:all",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text=messages.render("replies.setup_next"), callback_data=f"configure:{identifier}"
-                ),
-                InlineKeyboardButton(text="Отклонить", callback_data=f"reject:{identifier}"),
-            ],
-        ]
-    )
-    return InlineKeyboardMarkup(inline_keyboard=rows)

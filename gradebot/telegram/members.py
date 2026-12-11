@@ -11,7 +11,8 @@ from ..sheets import (
     valid_name,
 )
 from .context import BotContext
-from .ui import Dialog, confirmation
+from .states import Dialog
+from .ui import confirmation
 
 
 async def members(message: Message, ctx: BotContext) -> None:
@@ -112,5 +113,5 @@ async def ask_revoke(ctx: BotContext, message: Message, state: FSMContext, local
     await message.answer(
         messages.render("replies.ask_revoke_confirm", name=member["name"]),
         parse_mode="HTML",
-        reply_markup=confirmation("revoke", token, "Заблокировать"),
+        reply_markup=confirmation("revoke", token, messages.render("menu.revoke")),
     )

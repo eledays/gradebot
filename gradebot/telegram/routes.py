@@ -23,7 +23,9 @@ from . import (
     workbooks,
 )
 from .context import BotContext
-from .ui import AccessMiddleware, Dialog, menu
+from .middleware import AccessMiddleware
+from .states import Dialog
+from .ui import menu
 
 
 def create_router(
@@ -51,7 +53,7 @@ def create_router(
         preferences.upcoming_birthdays, F.text == messages.render("birthdays.upcoming_button")
     )
     router.message.register(preferences.upcoming_birthdays, Command("upcoming"))
-    router.message.register(preferences.birthdays_command, F.text == "Дни рождения")
+    router.message.register(preferences.birthdays_command, F.text == messages.render("menu.birthdays"))
     router.message.register(preferences.birthdays_command, Command("birthdays"))
     router.message.register(preferences.birthday_file, Dialog.birthday_file, F.document)
     router.callback_query.register(
@@ -68,7 +70,8 @@ def create_router(
         ~F.text.in_(menu_labels),
     )
     router.message.register(
-        preferences.settings, F.text.in_({"Настройки", "Уведомления", "Мой день рождения"})
+        preferences.settings,
+        F.text.in_({messages.render("menu.settings"), "Уведомления", "Мой день рождения"}),
     )
     router.message.register(preferences.settings, Command("settings", "notifications", "birthday"))
     router.callback_query.register(
@@ -82,22 +85,22 @@ def create_router(
     router.message.register(access.admin_name, Dialog.admin_name, F.text, ~F.text.startswith("/"))
     router.message.register(access.join_name, access.has_join_draft, F.text, ~F.text.startswith("/"))
     router.message.register(access.help_command, Command("help"))
-    router.message.register(access.help_command, F.text == "Помощь")
+    router.message.register(access.help_command, F.text == messages.render("menu.help"))
     router.message.register(access.cancel, Command("cancel"))
     router.message.register(access.name_command, Command("name"))
     router.message.register(access.requested_name, Dialog.requested_name, F.text, ~F.text.startswith("/"))
     router.callback_query.register(access.approve_name, F.data.regexp("^name_(approve|reject):[0-9]+$"))
     router.message.register(grades.grades, Command("grades"))
-    router.message.register(grades.grades, F.text == "Мои оценки")
+    router.message.register(grades.grades, F.text == messages.render("menu.grades"))
     router.message.register(grades.subject_command, Command("subject"))
     router.message.register(
         grades.subject_id, Dialog.subject_id, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels)
     )
     router.callback_query.register(grades.subject, F.data.regexp("^subject:\\d+$"))
     router.message.register(grades.tables, Command("tables"))
-    router.message.register(grades.tables, F.text == "Таблицы")
+    router.message.register(grades.tables, F.text == messages.render("menu.tables"))
     router.message.register(columns.columns_command, Command("columns"))
-    router.message.register(columns.columns_command, F.text == "Столбцы")
+    router.message.register(columns.columns_command, F.text == messages.render("menu.columns"))
     router.message.register(
         columns.columns_id, Dialog.columns_id, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels)
     )
@@ -106,31 +109,33 @@ def create_router(
         columns.select_column, F.data.regexp("^colpick:[a-f0-9]{16}:(\\d+|page\\d+|all|done|cancel)$")
     )
     router.message.register(workbooks.add, Command("add", "suggest"))
-    router.message.register(workbooks.add, F.text.in_({"Добавить таблицу", "Предложить таблицу"}))
+    router.message.register(
+        workbooks.add, F.text.in_({messages.render("menu.add"), messages.render("menu.suggest")})
+    )
     router.message.register(workbooks.add_tab, Command("addtab"))
-    router.message.register(workbooks.add_tab, F.text == "Добавить лист")
+    router.message.register(workbooks.add_tab, F.text == messages.render("menu.add_tab"))
     router.message.register(
         workbooks.add_tab_id, Dialog.addtab_id, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels)
     )
     router.callback_query.register(workbooks.extend_workbook, F.data.regexp("^extend:\\d+$"))
     router.message.register(workbooks.layout, Command("layout"))
     router.message.register(overview.refresh, Command("refresh"))
-    router.message.register(overview.refresh, F.text == "Обновить")
+    router.message.register(overview.refresh, F.text == messages.render("menu.refresh"))
     router.message.register(overview.pending, Command("pending"))
-    router.message.register(overview.pending, F.text == "Предложения")
+    router.message.register(overview.pending, F.text == messages.render("menu.pending"))
     router.callback_query.register(overview.page, F.data.regexp("^page:[a-f0-9]{16}:\\d+$"))
     router.callback_query.register(proposals.moderate, F.data.regexp("^(approve|reject):\\d+$"))
     router.message.register(removal.remove, Command("remove"))
-    router.message.register(removal.remove, F.text == "Удалить лист")
+    router.message.register(removal.remove, F.text == messages.render("menu.remove"))
     router.message.register(removal.remove_table, Command("removetable"))
-    router.message.register(removal.remove_table, F.text == "Удалить таблицу")
+    router.message.register(removal.remove_table, F.text == messages.render("menu.remove_table"))
     router.message.register(members.members, Command("members"))
-    router.message.register(members.members, F.text == "Пользователи")
+    router.message.register(members.members, F.text == messages.render("menu.members"))
     router.message.register(members.invite, Command("invite"))
-    router.message.register(members.invite, F.text == "Создать ссылку")
+    router.message.register(members.invite, F.text == messages.render("menu.invite"))
     router.message.register(members.rename_member, Command("rename"))
     router.message.register(members.revoke, Command("revoke"))
-    router.message.register(members.revoke, F.text == "Заблокировать")
+    router.message.register(members.revoke, F.text == messages.render("menu.revoke"))
     router.message.register(members.revoke_id, Dialog.revoke, F.text, ~F.text.startswith("/"))
     router.callback_query.register(
         removal.confirm, F.data.regexp("^(remove|remove_table|revoke|dismiss):[a-f0-9]{16}$")

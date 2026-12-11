@@ -2,7 +2,7 @@ import json
 import logging
 import secrets
 import sqlite3
-from typing import Any, cast
+from typing import cast
 
 import aiohttp
 from aiogram.fsm.context import FSMContext
@@ -16,7 +16,6 @@ from aiogram.types import (
 from ..db import DuplicateTitleError, ExtensionWorkbook, WorkbookDraft
 from ..logging_setup import audit
 from ..messages import messages
-from ..selection import selection_button
 from ..sheets import (
     SheetError,
     detect_layout,
@@ -26,14 +25,17 @@ from ..sheets import (
 )
 from ..structure import LEGACY_TITLE_SEPARATOR, TITLE_SEPARATOR
 from .context import BotContext, delete_step, delete_temporary
-from .setup_views import proposal_picker, request_layout, show_columns
-from .ui import Dialog, menu, parse_spec
+from .layout import parse_layout
+from .setup_views import request_layout, show_columns
+from .states import Dialog
+from .tab_picker import proposal_picker, sheet_picker, tab_page_count
+from .ui import menu
 
 
 async def add(message: Message, ctx: BotContext, state: FSMContext) -> None:
     """Handle the add interaction."""
     user_id = message.from_user.id
-    direct = message.text == "Добавить таблицу" or message.text.split()[0].split("@")[0] == "/add"
+    direct = message.text == messages.render("menu.add") or message.text.split()[0].split("@")[0] == "/add"
     if direct and user_id != ctx.db.admin_id():
         await message.answer(messages.render("replies.add_1"))
         return
@@ -124,55 +126,12 @@ async def layout(message: Message, state: FSMContext) -> None:
         await message.answer(messages.render("replies.layout_1"))
         return
     try:
-        _, _, header, columns = parse_spec(
-            "Настройка | https://docs.google.com/spreadsheets/d/placeholder/edit | "
-            + message.text.partition(" ")[2]
-        )
+        header, columns = parse_layout(message.text.partition(" ")[2].split("|"))
     except SheetError:
         await message.answer(messages.render("replies.layout_2"))
         return
     await state.update_data(header=header, columns=columns)
     await message.answer(messages.render("replies.layout_3"))
-
-
-def sheet_picker(
-    data: dict[str, Any], page: int = 0, *, check_emoji_id: str | None = None
-) -> InlineKeyboardMarkup:
-    """Build the keyboard for selecting workbook tabs."""
-    tabs, selected, token = data["tabs"], set(data["selected"]), data["setup_token"]
-    rows = [
-        [
-            selection_button(
-                tab["name"][:50], f"tabs:{token}:{i}", i in selected, check_emoji_id=check_emoji_id
-            )
-        ]
-        for i, tab in enumerate(tabs)
-        if page * 15 <= i < (page + 1) * 15
-    ]
-    pages = (len(tabs) + 14) // 15
-    if pages > 1:
-        rows.append(
-            [
-                InlineKeyboardButton(text=f"{p + 1}", callback_data=f"tabpage:{token}:{p}")
-                for p in range(max(0, page - 2), min(pages, page + 3))
-            ]
-        )
-    rows.extend(
-        [
-            [
-                InlineKeyboardButton(
-                    text="Снять выделение" if len(selected) == len(tabs) else "Выбрать все",
-                    callback_data=f"tabs:{token}:all",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text=messages.render("replies.setup_next"), callback_data=f"tabs:{token}:next"
-                )
-            ],
-        ]
-    )
-    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def begin_workbook(
@@ -248,7 +207,12 @@ async def configure_next(ctx: BotContext, message: Message, state: FSMContext) -
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[
-                    [InlineKeyboardButton(text="Сохранить", callback_data=f"worksave:{data['setup_token']}")]
+                    [
+                        InlineKeyboardButton(
+                            text=messages.render("actions.save"),
+                            callback_data=f"worksave:{data['setup_token']}",
+                        )
+                    ]
                 ]
             ),
         )
@@ -292,7 +256,7 @@ async def select_tabs(callback: CallbackQuery, ctx: BotContext, state: FSMContex
     selected = set(data["selected"])
     if action == "tabpage":
         page = int(value)
-        if not 0 <= page < (len(data["tabs"]) + 14) // 15:
+        if not 0 <= page < tab_page_count(len(data["tabs"])):
             await callback.answer(messages.render("replies.select_tabs_3"))
             return
         await state.update_data(tab_page=page)

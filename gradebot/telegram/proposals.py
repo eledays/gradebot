@@ -12,7 +12,7 @@ from ..logging_setup import audit
 from ..messages import messages
 from . import workbooks
 from .context import BotContext
-from .setup_views import proposal_picker
+from .tab_picker import proposal_picker, tab_page_count
 
 
 async def moderate(callback: CallbackQuery, ctx: BotContext, state: FSMContext) -> None:
@@ -94,7 +94,7 @@ async def proposal_select(callback: CallbackQuery, ctx: BotContext) -> None:
     page = data.get("page", 0)
     if action == "ppage":
         page = int(value)
-        if not 0 <= page < (len(data["tabs"]) + 14) // 15:
+        if not 0 <= page < tab_page_count(len(data["tabs"])):
             await callback.answer(messages.render("replies.proposal_select_4"))
             return
     elif value == "all":

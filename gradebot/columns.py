@@ -62,9 +62,9 @@ def column_picker(data: ColumnPickerData, *, check_emoji_id: str | None = None
             navigation.append(InlineKeyboardButton(text="›", callback_data=prefix + f"page{page + 1}"))
         buttons.append(navigation)
     buttons.extend([
-        [InlineKeyboardButton(text="Выбрать все", callback_data=prefix + "all")],
-        [InlineKeyboardButton(text="Сохранить" if data.get("edit_sheet_id") else "Готово",
+        [InlineKeyboardButton(text=messages.render("actions.select_all"), callback_data=prefix + "all")],
+        [InlineKeyboardButton(text=messages.render("actions.save") if data.get("edit_sheet_id") else "Готово",
                               callback_data=prefix + "done"),
-         InlineKeyboardButton(text="Отмена", callback_data=prefix + "cancel")],
+         InlineKeyboardButton(text=messages.render("actions.cancel"), callback_data=prefix + "cancel")],
     ])
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)

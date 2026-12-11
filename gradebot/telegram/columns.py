@@ -17,7 +17,8 @@ from ..sheets import (
 from ..structure import header_signature
 from .context import BotContext, delete_step
 from .setup_views import open_column_picker, show_columns
-from .ui import Dialog, menu
+from .states import Dialog
+from .ui import menu
 
 
 async def columns_command(message: Message, ctx: BotContext, state: FSMContext) -> None:
@@ -127,7 +128,7 @@ async def select_column(callback: CallbackQuery, ctx: BotContext, state: FSMCont
             except SheetError as exc:
                 await callback.answer(str(exc)[:180], show_alert=True)
                 return
-        await callback.answer("Сохранено" if action == "done" else "Отменено")
+        await callback.answer(messages.render("actions.saved") if action == "done" else messages.render("actions.cancelled"))
         await delete_step(callback.message)
         if data.get("edit_sheet_id"):
             await state.clear()

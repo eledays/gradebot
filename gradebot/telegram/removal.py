@@ -10,7 +10,8 @@ from ..logging_setup import audit
 from ..messages import messages
 from . import members
 from .context import BotContext
-from .ui import Dialog, confirmation, menu
+from .states import Dialog
+from .ui import confirmation, menu
 
 
 async def remove(message: Message, ctx: BotContext, state: FSMContext) -> None:
@@ -157,7 +158,9 @@ async def ask_remove_table(
         )
     )
     await message.answer(
-        text, parse_mode="HTML", reply_markup=confirmation("remove_table", token, "Удалить таблицу")
+        text,
+        parse_mode="HTML",
+        reply_markup=confirmation("remove_table", token, messages.render("menu.remove_table")),
     )
 
 

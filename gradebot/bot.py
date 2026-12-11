@@ -8,14 +8,14 @@ from .db import Database
 from .mcp_auth import McpConfig, McpOAuth
 from .monitor import Monitor
 from .network import network_sessions
+from .telegram.layout import parse_spec as parse_spec
+from .telegram.middleware import AccessMiddleware as AccessMiddleware
 from .telegram.routes import create_router as create_router
-from .telegram.ui import AccessMiddleware as AccessMiddleware
-from .telegram.ui import Dialog as Dialog
+from .telegram.states import Dialog as Dialog
 from .telegram.ui import confirmation as confirmation
 from .telegram.ui import given_name as given_name
 from .telegram.ui import help_message as help_message
 from .telegram.ui import menu as menu
-from .telegram.ui import parse_spec as parse_spec
 from .telegram.ui import registration_summary as registration_summary
 
 

@@ -284,6 +284,9 @@ MCP_CLIENTS='[{"client_id":"my-client","client_name":"Мой MCP-клиент","
   За создание и миграции схемы отвечает `gradebot/schema.py`.
 - `gradebot/monitor.py` обновляет кэш и доставляет очередь уведомлений; `gradebot/sheets.py`
   отвечает за Google Sheets и разбор оценок; `gradebot/presentation.py` собирает HTML и страницы.
+- Страница подключения через Telegram находится в `gradebot/web/`. HTML хранится в `templates/`,
+  стили и браузерный скрипт — в `static/`. Обработчики в `consent.py` проверяют запрос и выбирают
+  экран, а `views.py` подставляет данные и тексты из каталога сообщений.
 - `gradebot/messages.toml` содержит редактируемые реплики. Разделы `help`, `access`,
   `registration`, `notifications` содержат основные сценарии; `replies` — короткие ответы,
   сгруппированные по именам обработчиков (`имя_номер`). После изменения файла перезапустите бота.

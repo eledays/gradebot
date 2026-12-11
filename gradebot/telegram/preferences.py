@@ -28,7 +28,7 @@ from ..birthdays import (
 from ..messages import messages
 from ..selection import selection_button
 from .context import BotContext
-from .ui import Dialog
+from .states import Dialog
 
 
 def birthday_countdown(days: int) -> str:

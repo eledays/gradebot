@@ -14,7 +14,7 @@ from ..structure import TITLE_SEPARATOR
 from . import workbooks
 from .context import BotContext, delete_step
 from .setup_views import request_layout, show_columns
-from .ui import Dialog
+from .states import Dialog
 
 
 async def sheet_setup_action(callback: CallbackQuery, ctx: BotContext, state: FSMContext) -> None:
