@@ -2,13 +2,16 @@
 
 import asyncio
 import base64
+import json
 import re
 import socket
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
@@ -22,7 +25,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from gradebot.bot import create_router
 from gradebot.db import Database
-from gradebot.mcp_auth import McpConfig, McpOAuth, digest
+from gradebot.mcp_auth import CHATGPT_CALLBACK, CHATGPT_CLIENT_ID, McpConfig, McpOAuth, digest
 from gradebot.mcp_http import create_mcp_app, serve_mcp
 from gradebot.sheets import Sheet
 
@@ -53,7 +56,8 @@ async def _begin(client: AsyncClient, **changes: str) -> tuple[str, str]:
         "client_id": "client", "redirect_uri": REDIRECT, "code_challenge": CHALLENGE,
         "code_challenge_method": "S256", "state": "opaque-state", "response_type": "code", "resource": ORIGIN + "/mcp",
     }
-    response = await client.get("/authorize", params=args | changes)
+    arguments = args | changes
+    response = await client.get("/authorize", params=arguments)
     assert response.status_code == 302
     bootstrap_url = response.headers["location"]
     handoff = await client.get(bootstrap_url)
@@ -65,7 +69,8 @@ async def _begin(client: AsyncClient, **changes: str) -> tuple[str, str]:
     assert page.status_code == 200
     assert page.headers["cache-control"] == "no-store"
     assert page.headers["referrer-policy"] == "no-referrer"
-    assert "form-action 'self' https://client.test" in page.headers["content-security-policy"]
+    redirect = urlsplit(arguments["redirect_uri"])
+    assert f"{redirect.scheme}://{redirect.netloc}" in page.headers["content-security-policy"]
     match = re.search(r"\?start=mcp_([A-Za-z0-9_-]{43})", page.text)
     assert match is not None
     return browser_url, match[1]
@@ -93,12 +98,14 @@ def _dispatch(oauth: McpOAuth) -> tuple[Dispatcher, Bot]:
     return dispatcher, bot
 
 
-async def _finish(client: AsyncClient, browser_url: str, *, error: str | None = None) -> str:
+async def _finish(client: AsyncClient, browser_url: str, *,
+                  error: str | None = None, redirect: str = REDIRECT) -> str:
     """Read the callback and check it remains bound to the initiating OAuth state and issuer."""
     response = await client.post(browser_url, headers={"Origin": ORIGIN})
     assert response.status_code == 303
     callback = urlsplit(response.headers["location"])
-    assert (callback.netloc, callback.path) == ("client.test", "/callback")
+    expected = urlsplit(redirect)
+    assert (callback.scheme, callback.netloc, callback.path) == (expected.scheme, expected.netloc, expected.path)
     args = parse_qs(callback.query)
     assert args["state"] == ["opaque-state"]
     assert args["iss"] == [ORIGIN + "/"]
@@ -258,3 +265,74 @@ def test_mcp_rejects_unsafe_bind_addresses(host: str) -> None:
     """Keep the HTTP backend off public interfaces and wildcard addresses."""
     with pytest.raises(ValueError, match="MCP_BIND_HOST"):
         McpConfig.parse(ORIGIN, "8090", "[]", bind_host=host)
+
+
+def _chatgpt_metadata_session(**changes: object) -> tuple[SimpleNamespace, list[str]]:
+    """Respond to the single allowed metadata URL with ChatGPT's published auth methods."""
+    payload = {
+        "client_id": CHATGPT_CLIENT_ID,
+        "redirect_uris": [CHATGPT_CALLBACK],
+        "token_endpoint_auth_method": "private_key_jwt",
+        "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+        "response_types": ["code"],
+        "grant_types": ["authorization_code", "refresh_token"],
+    } | changes
+    urls: list[str] = []
+
+    async def chunks(_: int) -> AsyncIterator[bytes]:
+        """Stream the synthetic JSON document like aiohttp would."""
+        yield json.dumps(payload).encode()
+
+    @asynccontextmanager
+    async def get(url: str, *, allow_redirects: bool, timeout: object) -> AsyncIterator[SimpleNamespace]:
+        """Record fetches without ever using production account or network data."""
+        urls.append(url)
+        assert url == CHATGPT_CLIENT_ID and not allow_redirects
+        yield SimpleNamespace(status=200, content=SimpleNamespace(iter_chunked=chunks))
+
+    return SimpleNamespace(get=get), urls
+
+
+async def test_chatgpt_cimd_login_without_static_client(oauth: McpOAuth) -> None:
+    """Register ChatGPT from its stable document, authorize in Telegram and exchange without a secret."""
+    metadata_session, fetches = _chatgpt_metadata_session()
+    config = McpConfig.parse(ORIGIN, "8090", "")
+    assert config.clients == {}
+    db = oauth.db
+    db.register(500, "Новый Студент")
+    automatic = McpOAuth(db, config, oauth.bot_username, session=metadata_session)
+    dispatcher, bot = _dispatch(automatic)
+    app = create_mcp_app(automatic, 60)
+    async with AsyncClient(transport=ASGITransport(app), base_url=ORIGIN) as client:
+        metadata = (await client.get("/.well-known/oauth-authorization-server")).json()
+        assert metadata["client_id_metadata_document_supported"] is True
+        assert metadata["token_endpoint_auth_methods_supported"] == ["none"]
+        browser_url, challenge = await _begin(client, client_id=CHATGPT_CLIENT_ID, redirect_uri=CHATGPT_CALLBACK)
+        consent_page = await client.get(browser_url)
+        assert "form-action 'self' https://chatgpt.com" in consent_page.headers["content-security-policy"]
+        await _send(dispatcher, bot, 500, f"/start mcp_{challenge}")
+        prompt = bot.session.await_args.args[1]
+        assert "<b>ChatGPT</b>" in prompt.text
+        approve = prompt.reply_markup.inline_keyboard[0][0].callback_data
+        await _send(dispatcher, bot, 500, approve, callback=True)
+        code = await _finish(client, browser_url, redirect=CHATGPT_CALLBACK)
+        exchange = await _code_exchange(client, code, client_id=CHATGPT_CLIENT_ID, redirect_uri=CHATGPT_CALLBACK)
+        assert exchange.status_code == 200
+        tokens = exchange.json()
+        # A live access token and the Telegram connection label survive a cold metadata cache.
+        cold = McpOAuth(db, config, oauth.bot_username)
+        assert await cold.load_access_token(tokens["access_token"]) is not None
+        assert fetches == [CHATGPT_CLIENT_ID]
+        assert db.block(500)
+        assert await cold.load_access_token(tokens["access_token"]) is None
+
+
+async def test_chatgpt_cimd_rejects_untrusted_metadata_and_caches_failure(oauth: McpOAuth) -> None:
+    """Do not follow client-supplied URLs or allow an unexpected callback from a fetched document."""
+    metadata_session, fetches = _chatgpt_metadata_session(redirect_uris=["https://other.test/callback"])
+    automatic = McpOAuth(oauth.db, oauth.config, oauth.bot_username, session=metadata_session)
+    assert await automatic.get_client("https://other.test/client.json") is None
+    assert fetches == []
+    assert await automatic.get_client(CHATGPT_CLIENT_ID) is None
+    assert await automatic.get_client(CHATGPT_CLIENT_ID) is None
+    assert fetches == [CHATGPT_CLIENT_ID]

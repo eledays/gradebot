@@ -2080,7 +2080,7 @@ async def run_bot(db: Database, token: str, interval: int, contact_username: str
             from .mcp_http import serve_mcp
 
             identity = await bot.me()
-            mcp_oauth = McpOAuth(db, mcp_config, identity.username or "")
+            mcp_oauth = McpOAuth(db, mcp_config, identity.username or "", session=session)
             web = serve_mcp(mcp_oauth, interval)
         dispatcher.include_router(create_router(db, monitor, contact_username, mcp_oauth=mcp_oauth))
         async with web as http_task:

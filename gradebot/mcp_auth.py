@@ -1,5 +1,6 @@
 """OAuth identity and token persistence for the Gradebot MCP server."""
 
+import asyncio
 import base64
 import json
 import re
@@ -10,6 +11,7 @@ from hashlib import sha256
 from ipaddress import ip_address, ip_network
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+import aiohttp
 from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
@@ -30,6 +32,8 @@ ACCESS_LIFETIME = 3600
 CONNECTION_LIFETIME = 30 * 86400
 SECRET_PATTERN = r"[A-Za-z0-9_-]{43}"
 MCP_LAN_NETWORKS = tuple(map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
+CHATGPT_CLIENT_ID = "https://chatgpt.com/oauth/client.json"
+CHATGPT_CALLBACK = "https://chatgpt.com/connector_platform_oauth_redirect"
 
 
 def digest(value: str) -> str:
@@ -69,7 +73,13 @@ class McpConfig:
 
     def client_key(self, client: OAuthClientInformationFull) -> str:
         """Invalidate credentials when the client registration or audience changes."""
+        if client.client_id == CHATGPT_CLIENT_ID:
+            return self.chatgpt_client_key()
         return digest(self.resource + "\n" + client.model_dump_json())
+
+    def chatgpt_client_key(self) -> str:
+        """Bind ChatGPT credentials to the pinned CIMD registration and this audience."""
+        return digest("\n".join((self.resource, CHATGPT_CLIENT_ID, CHATGPT_CALLBACK, "none")))
 
     @classmethod
     def parse(cls, origin: str, port: str, registrations: str, *, bind_host: str = "127.0.0.1") -> "McpConfig":
@@ -88,8 +98,8 @@ class McpConfig:
             port_number = int(port)
             if not 1 <= port_number <= 65535:
                 raise ValueError
-            items = json.loads(registrations)
-            if not isinstance(items, list) or not items:
+            items = json.loads(registrations) if registrations.strip() else []
+            if not isinstance(items, list):
                 raise ValueError
             clients: dict[str, OAuthClientInformationFull] = {}
             for item in items:
@@ -142,15 +152,62 @@ def _validate_redirect(value: str) -> None:
 class McpOAuth:
     """Use the SDK's OAuth handlers with Gradebot's persistent consent and tokens."""
 
-    def __init__(self, db: Database, config: McpConfig, bot_username: str) -> None:
+    def __init__(self, db: Database, config: McpConfig, bot_username: str, *,
+                 session: aiohttp.ClientSession | None = None) -> None:
         """Connect the OAuth provider to the bot's database."""
         if not re.fullmatch(r"[A-Za-z0-9_]{5,32}", bot_username):
             raise ValueError("Для MCP требуется username Telegram-бота")
         self.db, self.config, self.bot_username = db, config, bot_username
+        self._session = session
+        self._chatgpt_client: OAuthClientInformationFull | None = None
+        self._chatgpt_cache_until = 0.0
+        self._chatgpt_lock = asyncio.Lock()
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
-        """Look up an explicitly registered OAuth client."""
-        return self.config.clients.get(client_id)
+        """Resolve a static client or read the trusted ChatGPT CIMD document."""
+        if client_id != CHATGPT_CLIENT_ID:
+            return self.config.clients.get(client_id)
+        if time.monotonic() >= self._chatgpt_cache_until:
+            async with self._chatgpt_lock:
+                if time.monotonic() >= self._chatgpt_cache_until:
+                    self._chatgpt_client = await self._load_chatgpt_client()
+                    self._chatgpt_cache_until = time.monotonic() + (3600 if self._chatgpt_client else 30)
+        return self._chatgpt_client
+
+    async def _load_chatgpt_client(self) -> OAuthClientInformationFull | None:
+        """Fetch only the pinned HTTPS document and validate its PKCE client metadata."""
+        if self._session is None:
+            return None
+        try:
+            async with self._session.get(
+                CHATGPT_CLIENT_ID, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=5),
+            ) as response:
+                if response.status != 200:
+                    return None
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(4096):
+                    if len(body) + len(chunk) > 16_384:
+                        return None
+                    body.extend(chunk)
+            document = json.loads(body)
+            if not isinstance(document, dict) or document.get("client_id") != CHATGPT_CLIENT_ID:
+                return None
+            methods = document.get("token_endpoint_auth_methods_supported", [document.get("token_endpoint_auth_method")])
+            redirects = document.get("redirect_uris")
+            grants = document.get("grant_types")
+            if (not isinstance(methods, list) or "none" not in methods
+                    or not isinstance(redirects, list) or CHATGPT_CALLBACK not in redirects):
+                return None
+            if (document.get("response_types") != ["code"] or not isinstance(grants, list)
+                    or not {"authorization_code", "refresh_token"}.issubset(grants)):
+                return None
+        except (aiohttp.ClientError, TimeoutError, ValueError, TypeError):
+            return None
+        return OAuthClientInformationFull(
+            client_id=CHATGPT_CLIENT_ID, client_name="ChatGPT", redirect_uris=[CHATGPT_CALLBACK],
+            token_endpoint_auth_method="none", scope=SCOPE, response_types=["code"],
+            grant_types=["authorization_code", "refresh_token"],
+        )
 
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
         """Create a pending browser-to-Telegram consent request."""
@@ -217,8 +274,7 @@ class McpOAuth:
         row = self.db.mcp_access(digest(token))
         if row is None or self.db.mcp_profile(row["telegram_id"]) is None:
             return None
-        client = self.config.clients.get(row["client_id"])
-        if client is None or self.config.client_key(client) != row["client_key"]:
+        if self.client_name(row["client_id"], row["client_key"]) is None:
             return None
         return AccessToken(
             token=token, client_id=row["client_id"], scopes=[SCOPE], expires_at=row["access_expires"],
@@ -231,5 +287,7 @@ class McpOAuth:
 
     def client_name(self, client_id: str, client_key: str) -> str | None:
         """Show the trusted, configured name only for the original registration."""
+        if client_id == CHATGPT_CLIENT_ID:
+            return "ChatGPT" if client_key == self.config.chatgpt_client_key() else None
         client = self.config.clients.get(client_id)
         return client.client_name if client and self.config.client_key(client) == client_key else None

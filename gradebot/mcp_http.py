@@ -32,6 +32,8 @@ from starlette.routing import Route
 from typing_extensions import TypedDict
 
 from .mcp_auth import (
+    CHATGPT_CALLBACK,
+    CHATGPT_CLIENT_ID,
     CODE_LIFETIME,
     REQUEST_LIFETIME,
     SCOPE,
@@ -114,10 +116,11 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
         return {"sheets": data.my_grades(telegram_id, ids)}
 
     host = urlsplit(origin).netloc
-    callback_origins = sorted({
+    callback_origins = {
         f"{uri.scheme}://{urlsplit(str(uri)).netloc}"
         for client in oauth.config.clients.values() for uri in client.redirect_uris
-    })
+    }
+    callback_origins.add(f"https://{urlsplit(CHATGPT_CALLBACK).netloc}")
     app = server.streamable_http_app(
         stateless_http=True, json_response=True, max_request_body_size=65536,
         transport_security=TransportSecuritySettings(allowed_hosts=[host], allowed_origins=[origin]),
@@ -128,7 +131,8 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
     revocation_handler = RevocationHandler(oauth, authenticator)
     metadata = build_metadata(issuer_url, None, registration, revocation)
     metadata.authorization_response_iss_parameter_supported = True
-    methods = sorted({client.token_endpoint_auth_method for client in oauth.config.clients.values()})
+    metadata.client_id_metadata_document_supported = True
+    methods = sorted({"none"} | {client.token_endpoint_auth_method for client in oauth.config.clients.values()})
     metadata.token_endpoint_auth_methods_supported = methods
     metadata.revocation_endpoint_auth_methods_supported = methods
 
@@ -139,15 +143,19 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
     async def authorize(request: Request) -> Response:
         """Reject ambiguous requests and require an exact redirect and S256 challenge."""
         params = request.query_params
-        client = oauth.config.clients.get(params.get("client_id", ""))
-        if (len(request.scope["query_string"]) > 8192 or not _unique(params.multi_items()) or not client
-                or params.get("redirect_uri") not in [str(uri) for uri in client.redirect_uris]):
+        if len(request.scope["query_string"]) > 8192 or not _unique(params.multi_items()):
             return JSONResponse({"error": "invalid_request"}, status_code=400)
         challenge = params.get("code_challenge", "")
         if params.get("code_challenge_method") != "S256" or not re.fullmatch(SECRET_PATTERN, challenge):
             return JSONResponse({"error": "invalid_request"}, status_code=400)
         if params.get("resource", resource) != resource:
             return JSONResponse({"error": "invalid_target"}, status_code=400)
+        client_id = params.get("client_id", "")
+        client = await oauth.get_client(client_id)
+        if client is None and client_id == CHATGPT_CLIENT_ID:
+            return JSONResponse({"error": "temporarily_unavailable"}, status_code=503)
+        if client is None or params.get("redirect_uri") not in [str(uri) for uri in client.redirect_uris]:
+            return JSONResponse({"error": "invalid_request"}, status_code=400)
         response = await authorization.handle(request)
         location = response.headers.get("location")
         if location and not location.startswith(origin + "/mcp/connect?"):
@@ -164,10 +172,10 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
         if (form.get("grant_type") == "authorization_code"
                 and not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", form.get("code_verifier", ""))):
             return JSONResponse({"error": "invalid_request"}, status_code=400)
-        configured = oauth.config.clients.get(form.get("client_id", ""))
-        if (form.get("grant_type") == "authorization_code" and configured is not None
-                and form.get("redirect_uri") not in [str(uri) for uri in configured.redirect_uris]):
-            return JSONResponse({"error": "invalid_grant"}, status_code=400)
+        if form.get("grant_type") == "authorization_code":
+            configured = await oauth.get_client(form.get("client_id", ""))
+            if configured is not None and form.get("redirect_uri") not in [str(uri) for uri in configured.redirect_uris]:
+                return JSONResponse({"error": "invalid_grant"}, status_code=400)
         return await token_handler.handle(_form_request(request, form))
 
     async def revoke(request: Request) -> Response:
@@ -192,7 +200,7 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
             "Content-Security-Policy": (
                 "default-src 'none'; script-src 'self'; connect-src 'self'; "
                 # Some browsers check form-action again at the OAuth redirect.
-                f"form-action 'self' {' '.join(callback_origins)}; "
+                f"form-action 'self' {' '.join(sorted(callback_origins))}; "
                 "base-uri 'none'; frame-ancestors 'none'"
             ),
         })

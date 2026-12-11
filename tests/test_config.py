@@ -114,8 +114,7 @@ def test_cli_passes_mcp_private_bind_address(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("MCP_PORT", "8090")
     monkeypatch.setenv("MCP_PUBLIC_ORIGIN", "https://grades.test")
     monkeypatch.setenv("MCP_BIND_HOST", "192.168.10.25")
-    monkeypatch.setenv("MCP_CLIENTS", '[{"client_id":"test","client_name":"Test",'
-                                    '"redirect_uris":["https://client.test/callback"]}]')
+    monkeypatch.delenv("MCP_CLIENTS", raising=False)
     db = Database("group.sqlite3")
     db.execute("INSERT INTO settings VALUES('admin','999')")
     db.close()
@@ -130,3 +129,4 @@ def test_cli_passes_mcp_private_bind_address(tmp_path, monkeypatch) -> None:
     main()
     assert calls[0].bind_host == "192.168.10.25"
     assert calls[0].resource == "https://grades.test/mcp"
+    assert calls[0].clients == {}
