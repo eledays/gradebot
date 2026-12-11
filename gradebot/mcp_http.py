@@ -89,6 +89,7 @@ async def _audit_discovery(ctx: ServerRequestContext[Any, Any], call_next: CallN
 def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
     """Build the OAuth-protected MCP endpoint and browser consent routes."""
     origin, resource = oauth.config.origin, oauth.config.resource
+    resource_urls = {resource, resource + "/"}
     issuer_url = AnyHttpUrl(oauth.config.issuer)
     registration = ClientRegistrationOptions(enabled=False, valid_scopes=[SCOPE], default_scopes=[SCOPE])
     revocation = RevocationOptions(enabled=True)
@@ -167,7 +168,7 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
         challenge = params.get("code_challenge", "")
         if params.get("code_challenge_method") != "S256" or not re.fullmatch(SECRET_PATTERN, challenge):
             return JSONResponse({"error": "invalid_request"}, status_code=400)
-        if params.get("resource", resource) != resource:
+        if params.get("resource", resource) not in resource_urls:
             return JSONResponse({"error": "invalid_target"}, status_code=400)
         client_id = params.get("client_id", "")
         client = await oauth.get_client(client_id)
@@ -184,7 +185,7 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
         form = await _oauth_form(request)
         if form is None:
             return JSONResponse({"error": "invalid_request"}, status_code=400)
-        if form.get("resource", resource) != resource:
+        if form.get("resource", resource) not in resource_urls:
             return JSONResponse({"error": "invalid_target"}, status_code=400)
         if (form.get("grant_type") == "authorization_code"
                 and not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", form.get("code_verifier", ""))):
@@ -207,10 +208,17 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
         """Require the public host and prevent storage, referrer and framing of sensitive responses."""
         if request.headers.getlist("host") != [host]:
             return Response(status_code=400)
+        path = request.scope["path"]
+        # Some clients append a slash before discovery. Use the same authenticated route
+        # without redirecting JSON-RPC POSTs or publishing a second OAuth audience.
+        if path in {"/mcp/", "/.well-known/oauth-protected-resource/mcp/"}:
+            path = path.removesuffix("/")
+            request.scope["path"] = path
+            request.scope["raw_path"] = path.encode("ascii")
         response = await next_handler(request)
-        if request.method == "POST" and request.url.path == "/token":
+        if request.method == "POST" and path == "/token":
             audit("mcp_oauth_token", http_status=int(response.status_code))
-        if request.url.path == "/mcp":
+        if path == "/mcp":
             has_bearer = request.headers.get("authorization", "").lower().startswith("bearer ")
             audit("mcp_http", http_status=int(response.status_code), has_bearer=has_bearer)
         response.headers.update({

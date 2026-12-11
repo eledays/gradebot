@@ -131,8 +131,9 @@ async def _code_exchange(client: AsyncClient, code: str, **changes: str) -> Resp
 
 
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+@pytest.mark.parametrize("mcp_path", ["/mcp", "/mcp/"])
 async def test_oauth_telegram_and_mcp_read_tools(
-    oauth: McpOAuth, mode: ConnectMode, caplog: pytest.LogCaptureFixture,
+    oauth: McpOAuth, mode: ConnectMode, mcp_path: str, caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Connect through the bot, call each tool through the SDK and revoke via /connections."""
     db = oauth.db
@@ -145,17 +146,20 @@ async def test_oauth_telegram_and_mcp_read_tools(
     dispatcher, bot = _dispatch(oauth)
     app = create_mcp_app(oauth, 60)
     async with app.router.lifespan_context(app), AsyncClient(transport=ASGITransport(app), base_url=ORIGIN) as client:
-        unauthorized = await client.post("/mcp", headers={"Origin": "https://chatgpt.com"}, json={})
+        unauthorized = await client.post(mcp_path, headers={"Origin": "https://chatgpt.com"}, json={})
         assert unauthorized.status_code == 401
-        assert (await client.post("/mcp", headers={"Host": "other.test"}, json={})).status_code == 400
+        assert "location" not in unauthorized.headers
+        assert "resource_metadata=" in unauthorized.headers["www-authenticate"]
+        assert (await client.post(mcp_path, headers={"Host": "other.test"}, json={})).status_code == 400
         not_registered = await client.get("/authorize", params={"client_id": "client", "redirect_uri": "https://other.test"})
         assert not_registered.status_code == 400 and "location" not in not_registered.headers
-        protected = await client.get("/.well-known/oauth-protected-resource/mcp")
+        protected = await client.get("/.well-known/oauth-protected-resource" + mcp_path)
         issuer = await client.get("/.well-known/oauth-authorization-server")
+        assert protected.json()["resource"] == ORIGIN + "/mcp"
         assert protected.json()["authorization_servers"] == [issuer.json()["issuer"]]
         assert issuer.json()["code_challenge_methods_supported"] == ["S256"]
         assert issuer.json()["token_endpoint_auth_methods_supported"] == ["none"]
-        browser_url, challenge = await _begin(client)
+        browser_url, challenge = await _begin(client, resource=ORIGIN + mcp_path)
         await _send(dispatcher, bot, 300, f"/start mcp_{challenge}")
         assert "активный профиль" in bot.session.await_args.args[1].text
         await _send(dispatcher, bot, 100, f"/start mcp_{challenge}")
@@ -174,14 +178,14 @@ async def test_oauth_telegram_and_mcp_read_tools(
         code = await _finish(client, browser_url)
         assert (await _code_exchange(client, code, code_verifier="x" * 43)).status_code == 400
         assert (await _code_exchange(client, code, resource="https://other.test/mcp")).status_code == 400
-        tokens = await _code_exchange(client, code)
+        tokens = await _code_exchange(client, code, resource=ORIGIN + mcp_path)
         assert tokens.status_code == 200
         assert (await _code_exchange(client, code)).status_code == 400
         bearer = {"Authorization": f"Bearer {tokens.json()['access_token']}"}
-        assert (await client.post("/mcp", headers=bearer | {"Origin": "https://other.test"}, json={})).status_code == 403
+        assert (await client.post(mcp_path, headers=bearer | {"Origin": "https://other.test"}, json={})).status_code == 403
         chatgpt_headers = bearer | {"Origin": "https://chatgpt.com"}
         async with AsyncClient(transport=ASGITransport(app), headers=chatgpt_headers) as transport:
-            stream = streamable_http_client(ORIGIN + "/mcp", http_client=transport)
+            stream = streamable_http_client(ORIGIN + mcp_path, http_client=transport)
             async with Client(stream, mode=mode) as session:
                 tools = {tool.name: tool for tool in (await session.list_tools()).tools}
                 assert set(tools) == {"list_grade_sheets", "get_sheet_status", "get_my_grades"}
@@ -208,7 +212,7 @@ async def test_oauth_telegram_and_mcp_read_tools(
         await _send(dispatcher, bot, 200, button.callback_data, callback=True)
         assert await oauth.load_access_token(tokens.json()["access_token"]) is not None
         await _send(dispatcher, bot, 100, button.callback_data, callback=True)
-        assert (await client.post("/mcp", headers=bearer, json={})).status_code == 401
+        assert (await client.post(mcp_path, headers=bearer, json={})).status_code == 401
     events = [
         (record.audit_event, record.audit_fields) for record in caplog.records
         if record.name == "gradebot.audit"
