@@ -10,6 +10,8 @@ requires-python = ">=3.11"
 dependencies = [
     "aiogram>=3.20,<4", "aiohttp>=3.9,<4", "yarl>=1.9,<2", "python-dotenv>=1,<2", "aiohttp-socks>=0.10,<1",
     "openpyxl>=3.1,<4", "xlrd>=2,<3", "mcp>=2.3,<3", "uvicorn>=0.34,<1",
+    # Security floors for aiogram and rsa transitive dependencies.
+    "certifi>=2026.10.18", "pyasn1>=0.6.5,<0.7",
 ]
 
 [project.optional-dependencies]
