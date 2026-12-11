@@ -121,10 +121,10 @@ class GradeData:
         }
 
     def my_grades(self, telegram_id: int, sheet_ids: list[int] | None) -> list[GradeResult]:
-        """Read only the exact, unique row of a verified caller on each requested sheet."""
+        """Read only the exact, unique row of an authorized caller on each requested sheet."""
         profile = self.db.mcp_profile(telegram_id)
         if profile is None:
-            raise PermissionError("A verified active profile is required")
+            raise PermissionError("An active Gradebot profile is required")
         reports: dict[int, GradeResult] = {}
         for row in self.db.mcp_sheet_rows(sheet_ids):
             structure, parsed = _parse_cache(row)

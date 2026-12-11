@@ -260,7 +260,6 @@ def test_v2_database_migration(tmp_path):
             DROP TABLE mcp_used_refresh;
             DROP TABLE mcp_connections;
             DROP TABLE mcp_requests;
-            DROP TABLE mcp_profiles;
             DROP TABLE birthday_events;
             DROP TABLE birthdays;
             ALTER TABLE users DROP COLUMN birthday_public;

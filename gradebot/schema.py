@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+from typing import Literal
 
 from .sheets import sheet_url
 from .structure import (
@@ -13,7 +14,7 @@ from .structure import (
     workbook_url,
 )
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def initialize_database(conn: sqlite3.Connection) -> None:
@@ -118,30 +119,10 @@ def initialize_database(conn: sqlite3.Connection) -> None:
     if version < 6:
         with conn:
             conn.execute("BEGIN")
-            conn.execute("""
-                CREATE TABLE mcp_requests(
-                  id TEXT PRIMARY KEY, bootstrap_hash TEXT UNIQUE, browser_hash TEXT, approval_hash TEXT UNIQUE,
-                  client_id TEXT NOT NULL, client_key TEXT NOT NULL, redirect_uri TEXT NOT NULL,
-                  redirect_explicit INTEGER NOT NULL, state TEXT, challenge TEXT NOT NULL,
-                  expires_at INTEGER NOT NULL, code_hash TEXT UNIQUE, denied INTEGER NOT NULL DEFAULT 0,
-                  user_id INTEGER REFERENCES mcp_profiles(user_id) ON DELETE CASCADE)
-            """)
-            conn.execute("""
-                CREATE TABLE mcp_connections(
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  user_id INTEGER NOT NULL REFERENCES mcp_profiles(user_id) ON DELETE CASCADE,
-                  client_id TEXT NOT NULL, client_key TEXT NOT NULL, access_hash TEXT NOT NULL UNIQUE,
-                  access_expires INTEGER NOT NULL, refresh_hash TEXT NOT NULL UNIQUE,
-                  expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)
-            """)
-            conn.execute("CREATE INDEX mcp_connections_user ON mcp_connections(user_id)")
-            conn.execute("""
-                CREATE TABLE mcp_used_refresh(
-                  token_hash TEXT PRIMARY KEY,
-                  connection_id INTEGER NOT NULL REFERENCES mcp_connections(id) ON DELETE CASCADE)
-            """)
-            conn.execute("CREATE INDEX mcp_used_refresh_connection ON mcp_used_refresh(connection_id)")
+            _create_mcp_tables(conn, "mcp_profiles")
             conn.execute("PRAGMA user_version=6")
+    if version < 7:
+        _migrate_mcp_users(conn)
     # Migrate CSV URLs without producing duplicate logical sheets.
     with conn:
         conn.execute("CREATE INDEX IF NOT EXISTS sheets_workbook_status ON sheets(workbook_id,status)")
@@ -168,6 +149,65 @@ def initialize_database(conn: sqlite3.Connection) -> None:
         )
         for row in conn.execute("SELECT id,url FROM sheets"):
             conn.execute("UPDATE sheets SET url=? WHERE id=?", (sheet_url(row["url"]), row["id"]))
+
+
+def _create_mcp_tables(conn: sqlite3.Connection, parent: Literal["mcp_profiles", "users"]) -> None:
+    """Create OAuth storage with the account identity appropriate to the schema version."""
+    primary_key = "id" if parent == "users" else "user_id"
+    conn.execute(f"""
+        CREATE TABLE mcp_requests(
+          id TEXT PRIMARY KEY, bootstrap_hash TEXT UNIQUE, browser_hash TEXT, approval_hash TEXT UNIQUE,
+          client_id TEXT NOT NULL, client_key TEXT NOT NULL, redirect_uri TEXT NOT NULL,
+          redirect_explicit INTEGER NOT NULL, state TEXT, challenge TEXT NOT NULL,
+          expires_at INTEGER NOT NULL, code_hash TEXT UNIQUE, denied INTEGER NOT NULL DEFAULT 0,
+          user_id INTEGER REFERENCES {parent}({primary_key}) ON DELETE CASCADE)
+    """)
+    conn.execute(f"""
+        CREATE TABLE mcp_connections(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER NOT NULL REFERENCES {parent}({primary_key}) ON DELETE CASCADE,
+          client_id TEXT NOT NULL, client_key TEXT NOT NULL, access_hash TEXT NOT NULL UNIQUE,
+          access_expires INTEGER NOT NULL, refresh_hash TEXT NOT NULL UNIQUE,
+          expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)
+    """)
+    conn.execute("CREATE INDEX mcp_connections_user ON mcp_connections(user_id)")
+    conn.execute("""
+        CREATE TABLE mcp_used_refresh(
+          token_hash TEXT PRIMARY KEY,
+          connection_id INTEGER NOT NULL REFERENCES mcp_connections(id) ON DELETE CASCADE)
+    """)
+    conn.execute("CREATE INDEX mcp_used_refresh_connection ON mcp_used_refresh(connection_id)")
+
+
+def _migrate_mcp_users(conn: sqlite3.Connection) -> None:
+    """Attach existing OAuth state directly to active bot users."""
+    with conn:
+        conn.execute("BEGIN")
+        conn.execute("DROP TRIGGER mcp_profile_name_changed")
+        conn.execute("DROP INDEX mcp_connections_user")
+        conn.execute("DROP INDEX mcp_used_refresh_connection")
+        for table in ("mcp_requests", "mcp_connections", "mcp_used_refresh"):
+            conn.execute(f"ALTER TABLE {table} RENAME TO {table}_v6")
+        _create_mcp_tables(conn, "users")
+        for table in ("mcp_requests", "mcp_connections", "mcp_used_refresh"):
+            conn.execute(f"INSERT INTO {table} SELECT * FROM {table}_v6")
+        # Old Telegram buttons can still reference deleted connection IDs.
+        conn.execute(
+            "UPDATE sqlite_sequence SET seq=MAX(seq,COALESCE("
+            "(SELECT seq FROM sqlite_sequence WHERE name='mcp_connections_v6'),0)) "
+            "WHERE name='mcp_connections'"
+        )
+        for table in ("mcp_used_refresh", "mcp_connections", "mcp_requests"):
+            conn.execute(f"DROP TABLE {table}_v6")
+        conn.execute("DROP TABLE mcp_profiles")
+        conn.execute("""
+            CREATE TRIGGER mcp_profile_name_changed AFTER UPDATE OF name ON users
+            WHEN OLD.name<>NEW.name BEGIN
+              DELETE FROM mcp_requests WHERE user_id=OLD.id;
+              DELETE FROM mcp_connections WHERE user_id=OLD.id;
+            END
+        """)
+        conn.execute("PRAGMA user_version=7")
 
 
 def _migrate_users(conn: sqlite3.Connection) -> None:

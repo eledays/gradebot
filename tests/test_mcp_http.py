@@ -39,7 +39,6 @@ def oauth(tmp_path: Path) -> Iterator[McpOAuth]:
     db.execute("INSERT INTO settings VALUES('admin','999')")
     db.register(100, "Тестовый Студент")
     db.register(200, "Другой Студент")
-    db.verify_mcp_profile(db.user_ids()[0]["id"])
     config = McpConfig.parse(ORIGIN, "8090", """[
         {"client_id":"client","client_name":"Grade Client","redirect_uris":["https://client.test/callback"]},
         {"client_id":"other","client_name":"Other","redirect_uris":["https://other.test/callback"]}
@@ -140,8 +139,8 @@ async def test_oauth_telegram_and_mcp_read_tools(oauth: McpOAuth, mode: ConnectM
         assert issuer.json()["code_challenge_methods_supported"] == ["S256"]
         assert issuer.json()["token_endpoint_auth_methods_supported"] == ["none"]
         browser_url, challenge = await _begin(client)
-        await _send(dispatcher, bot, 200, f"/start mcp_{challenge}")
-        assert "администратор" in bot.session.await_args.args[1].text
+        await _send(dispatcher, bot, 300, f"/start mcp_{challenge}")
+        assert "активный профиль" in bot.session.await_args.args[1].text
         await _send(dispatcher, bot, 100, f"/start mcp_{challenge}")
         prompt = bot.session.await_args.args[1]
         assert prompt.parse_mode == "HTML"
@@ -193,7 +192,7 @@ async def test_oauth_refresh_replay_and_denial(oauth: McpOAuth) -> None:
     app = create_mcp_app(oauth, 60)
     async with AsyncClient(transport=ASGITransport(app), base_url=ORIGIN) as client:
         browser_url, approval = await _begin(client)
-        assert not oauth.db.decide_mcp_request(digest(approval), 200, allow=True)
+        assert not oauth.db.decide_mcp_request(digest(approval), 300, allow=True)
         assert oauth.db.decide_mcp_request(digest(approval), 100, allow=False)
         await _finish(client, browser_url, error="access_denied")
         browser_url, approval = await _begin(client)
@@ -213,26 +212,6 @@ async def test_oauth_refresh_replay_and_denial(oauth: McpOAuth) -> None:
         assert await oauth.load_access_token(current) is None
 
 
-async def test_mcp_profile_verification(oauth: McpOAuth) -> None:
-    """Require an administrator and an unchanged profile at confirmation time."""
-    db = oauth.db
-    local_id = db.user_ids()[1]["id"]
-    dispatcher, bot = _dispatch(oauth)
-    await _send(dispatcher, bot, 200, f"/mcpverify {local_id}")
-    assert db.mcp_profile(200) is None
-    await _send(dispatcher, bot, 999, f"/mcpverify {local_id}")
-    button = bot.session.await_args.args[1].reply_markup.inline_keyboard[0][0]
-    db.change_name(200, "Новое Имя")
-    await _send(dispatcher, bot, 999, button.callback_data, callback=True)
-    assert db.mcp_profile(200) is None
-    await _send(dispatcher, bot, 999, f"/mcpverify {local_id}")
-    button = bot.session.await_args.args[1].reply_markup.inline_keyboard[0][0]
-    await _send(dispatcher, bot, 999, button.callback_data, callback=True)
-    assert db.mcp_profile(200) is not None
-    await _send(dispatcher, bot, 999, f"/mcpunverify {local_id}")
-    assert db.mcp_profile(200) is None
-
-
 async def test_mcp_tokens_persist_but_profile_changes_revoke_them(oauth: McpOAuth, tmp_path: Path) -> None:
     """Preserve an approved connection on restart and revoke it permanently on profile change."""
     app = create_mcp_app(oauth, 60)
@@ -246,7 +225,7 @@ async def test_mcp_tokens_persist_but_profile_changes_revoke_them(oauth: McpOAut
         restarted = McpOAuth(reopened, oauth.config, oauth.bot_username)
         assert await restarted.load_access_token(tokens["access_token"]) is not None
         assert reopened.change_name(100, "Новое Имя")
-        assert reopened.verify_mcp_profile(reopened.user_ids()[0]["id"])
+        assert reopened.mcp_profile(100) is not None
         assert await restarted.load_access_token(tokens["access_token"]) is None
         assert await restarted.load_refresh_token(oauth.config.clients["client"], tokens["refresh_token"]) is None
     finally:
