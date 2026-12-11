@@ -257,6 +257,9 @@ def test_v2_database_migration(tmp_path):
     with sqlite3.connect(path) as connection:
         connection.executescript("""
             DROP TRIGGER mcp_profile_name_changed;
+            DROP TABLE mcp_used_refresh;
+            DROP TABLE mcp_connections;
+            DROP TABLE mcp_requests;
             DROP TABLE mcp_profiles;
             DROP TABLE birthday_events;
             DROP TABLE birthdays;

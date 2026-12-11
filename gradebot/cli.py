@@ -96,6 +96,18 @@ def _main() -> None:
                     except ProxyConfigurationError as exc:
                         parser.error(str(exc))
                     from .bot import run_bot
+
+                    mcp_options = {}
+                    mcp_origin = os.getenv("MCP_PUBLIC_ORIGIN", "").strip()
+                    if mcp_origin:
+                        from .mcp_auth import McpConfig
+
+                        try:
+                            mcp_options["mcp_config"] = McpConfig.parse(
+                                mcp_origin, os.getenv("MCP_PORT", "8090"), os.getenv("MCP_CLIENTS", ""),
+                            )
+                        except ValueError as exc:
+                            parser.error(str(exc))
                     audit("bot_starting", interval=args.interval, proxy=bool(proxy_url))
                     try:
                         asyncio.run(
@@ -105,6 +117,7 @@ def _main() -> None:
                                 args.interval,
                                 os.getenv("CONTACT_USERNAME", ""),
                                 proxy_url=proxy_url,
+                                **mcp_options,
                             )
                         )
                     finally:

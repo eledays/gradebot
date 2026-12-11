@@ -13,7 +13,7 @@ from .structure import (
     workbook_url,
 )
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def initialize_database(conn: sqlite3.Connection) -> None:
@@ -115,6 +115,33 @@ def initialize_database(conn: sqlite3.Connection) -> None:
                 "WHEN OLD.name<>NEW.name BEGIN DELETE FROM mcp_profiles WHERE user_id=OLD.id; END"
             )
             conn.execute("PRAGMA user_version=5")
+    if version < 6:
+        with conn:
+            conn.execute("BEGIN")
+            conn.execute("""
+                CREATE TABLE mcp_requests(
+                  id TEXT PRIMARY KEY, bootstrap_hash TEXT UNIQUE, browser_hash TEXT, approval_hash TEXT UNIQUE,
+                  client_id TEXT NOT NULL, client_key TEXT NOT NULL, redirect_uri TEXT NOT NULL,
+                  redirect_explicit INTEGER NOT NULL, state TEXT, challenge TEXT NOT NULL,
+                  expires_at INTEGER NOT NULL, code_hash TEXT UNIQUE, denied INTEGER NOT NULL DEFAULT 0,
+                  user_id INTEGER REFERENCES mcp_profiles(user_id) ON DELETE CASCADE)
+            """)
+            conn.execute("""
+                CREATE TABLE mcp_connections(
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  user_id INTEGER NOT NULL REFERENCES mcp_profiles(user_id) ON DELETE CASCADE,
+                  client_id TEXT NOT NULL, client_key TEXT NOT NULL, access_hash TEXT NOT NULL UNIQUE,
+                  access_expires INTEGER NOT NULL, refresh_hash TEXT NOT NULL UNIQUE,
+                  expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)
+            """)
+            conn.execute("CREATE INDEX mcp_connections_user ON mcp_connections(user_id)")
+            conn.execute("""
+                CREATE TABLE mcp_used_refresh(
+                  token_hash TEXT PRIMARY KEY,
+                  connection_id INTEGER NOT NULL REFERENCES mcp_connections(id) ON DELETE CASCADE)
+            """)
+            conn.execute("CREATE INDEX mcp_used_refresh_connection ON mcp_used_refresh(connection_id)")
+            conn.execute("PRAGMA user_version=6")
     # Migrate CSV URLs without producing duplicate logical sheets.
     with conn:
         conn.execute("CREATE INDEX IF NOT EXISTS sheets_workbook_status ON sheets(workbook_id,status)")

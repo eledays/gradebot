@@ -8,10 +8,12 @@ from collections import Counter
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from itertools import permutations
-from typing import TypedDict
+from typing import Literal, TypedDict
 from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
+
+LookupStatus = Literal["found", "missing", "ambiguous"]
 
 
 class DetectedLayout(TypedDict):
@@ -163,14 +165,14 @@ class Sheet:
         ):
             raise SheetError("Есть данные за пределами заголовков")
 
-    def lookup(self, name: str, *, exact: bool = False) -> tuple[str, dict[str, str]]:
+    def lookup(self, name: str, *, exact: bool = False) -> tuple[LookupStatus, dict[str, str]]:
         """Find one student row and return their grades."""
         exact_candidates, candidates, fuzzy_candidates = [], [], []
         name_tokens = tokens(name)
         for row in self.rows[self.header_row :]:
             candidate = " ".join(row[i - 1] if i <= len(row) else "" for i in self.name_columns)
             if exact:
-                if name_tokens and tokens(candidate) == name_tokens:
+                if valid_name(candidate) and tokens(candidate) == name_tokens:
                     exact_candidates.append(row)
                 continue
             if matches(name, candidate, fuzzy=False):

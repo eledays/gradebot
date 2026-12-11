@@ -4,11 +4,15 @@ import json
 import sqlite3
 import time
 from datetime import UTC, datetime
+from typing import Literal
 
 from typing_extensions import TypedDict
 
 from .db import Database
-from .sheets import Sheet
+from .sheets import LookupStatus, Sheet
+
+StructureStatus = Literal["ready", "no_cache", "invalid_structure"]
+GradeStatus = Literal[LookupStatus, "no_cache", "invalid_structure", "sheet_not_found"]
 
 
 class SheetInfo(TypedDict):
@@ -40,12 +44,13 @@ class SheetStatus(TypedDict):
     sheet_id: int
     workbook_id: int
     title: str
-    status: str
+    status: StructureStatus
     cache: CacheInfo
     header_start: int
     header_row: int
     name_columns: list[int]
     grade_columns: list[int] | None
+    column_count: int | None
     record_count: int | None
 
 
@@ -62,7 +67,7 @@ class GradeResult(TypedDict):
     sheet_id: int
     workbook_id: int | None
     title: str | None
-    status: str
+    status: GradeStatus
     cache: CacheInfo | None
     grades: list[GradeValue]
 
@@ -77,12 +82,12 @@ class GradeData:
     def list_sheets(self) -> list[WorkbookInfo]:
         """Group configured, approved sheets by their Google Sheets file."""
         groups: dict[int, WorkbookInfo] = {}
-        for row in self.db.mcp_sheet_rows(None, include_cache=False):
+        for row in self.db.approved_sheets_with_cache_time():
             group = groups.setdefault(row["workbook_id"], {
                 "workbook_id": row["workbook_id"], "title": row["workbook_title"], "sheets": [],
             })
             group["sheets"].append({"sheet_id": row["id"], "title": row["title"], "tab_name": row["tab_name"]})
-        return list(groups.values())
+        return [groups[workbook_id] for workbook_id in sorted(groups)]
 
     def _cache(self, row: sqlite3.Row) -> CacheInfo:
         """Report freshness of the last successful fetch in UTC."""
@@ -94,22 +99,24 @@ class GradeData:
 
     def sheet_status(self, sheet_id: int) -> SheetStatus | None:
         """Describe one approved sheet, counting rows with a populated name cell."""
-        rows = self.db.mcp_sheet_rows([sheet_id], include_cache=True)
-        if not rows:
+        row = next(self.db.mcp_sheet_rows([sheet_id]), None)
+        if row is None:
             return None
-        row = rows[0]
         status, parsed = _parse_cache(row)
         options = json.loads(row["parser_options"])
         name_columns = json.loads(row["name_columns"])
+        header_start = options.get("header_start") or row["header_row"]
         count = None if parsed is None else sum(
             any(column <= len(record) and record[column - 1].strip() for column in name_columns)
             for record in parsed.rows[parsed.header_row:]
         )
         return {
             "sheet_id": sheet_id, "workbook_id": row["workbook_id"], "title": row["title"],
-            "status": status, "cache": self._cache(row), "header_start": options.get("header_start") or row["header_row"],
+            "status": status, "cache": self._cache(row), "header_start": header_start,
             "header_row": row["header_row"], "name_columns": name_columns,
             "grade_columns": list(parsed.labels) if parsed else options.get("grade_columns"),
+            "column_count": max(len(header) for header in parsed.rows[header_start - 1:parsed.header_row])
+            if parsed else None,
             "record_count": count,
         }
 
@@ -118,29 +125,32 @@ class GradeData:
         profile = self.db.mcp_profile(telegram_id)
         if profile is None:
             raise PermissionError("A verified active profile is required")
-        rows = {row["id"]: row for row in self.db.mcp_sheet_rows(sheet_ids, include_cache=True)}
-        reports: list[GradeResult] = []
-        for sheet_id in rows if sheet_ids is None else dict.fromkeys(sheet_ids):
-            row = rows.get(sheet_id)
-            if row is None:
-                reports.append({
-                    "sheet_id": sheet_id, "workbook_id": None, "title": None,
-                    "status": "sheet_not_found", "cache": None, "grades": [],
-                })
-                continue
-            status, parsed = _parse_cache(row)
+        reports: dict[int, GradeResult] = {}
+        for row in self.db.mcp_sheet_rows(sheet_ids):
+            structure, parsed = _parse_cache(row)
+            status: GradeStatus
             grades = {}
-            if parsed is not None and status == "ready":
+            if parsed is not None and structure == "ready":
                 status, grades = parsed.lookup(profile["name"], exact=True)
-            reports.append({
-                "sheet_id": sheet_id, "workbook_id": row["workbook_id"], "title": row["title"],
+            else:
+                status = "no_cache" if structure == "no_cache" else "invalid_structure"
+            reports[row["id"]] = {
+                "sheet_id": row["id"], "workbook_id": row["workbook_id"], "title": row["title"],
                 "status": status, "cache": self._cache(row),
                 "grades": [{"label": label, "value": value or None} for label, value in grades.items()],
+            }
+        if sheet_ids is None:
+            return list(reports.values())
+        return [
+            reports.get(sheet_id, {
+                "sheet_id": sheet_id, "workbook_id": None, "title": None,
+                "status": "sheet_not_found", "cache": None, "grades": [],
             })
-        return reports
+            for sheet_id in dict.fromkeys(sheet_ids)
+        ]
 
 
-def _parse_cache(row: sqlite3.Row) -> tuple[str, Sheet | None]:
+def _parse_cache(row: sqlite3.Row) -> tuple[StructureStatus, Sheet | None]:
     """Parse the last successful cache and withhold grades when the live layout is invalid."""
     invalid = bool(row["invalid"])
     if row["cache_rows"] is None:

@@ -43,6 +43,8 @@ from .birthdays import (
 from .columns import PAGE_SIZE, ColumnPickerData, column_picker
 from .db import Database, DuplicateTitleError, ExtensionWorkbook, WorkbookDraft
 from .logging_setup import audit
+from .mcp_auth import McpConfig, McpOAuth
+from .mcp_telegram import register_mcp_handlers, start_mcp_consent
 from .messages import TrustedHtml, messages
 from .monitor import GradeReport, Monitor, cache_caption, format_grades, subject_pages
 from .network import network_sessions
@@ -226,12 +228,15 @@ class AccessMiddleware(BaseMiddleware):
             raise
 
 
-def create_router(db: Database, monitor: Monitor | None, contact_username: str = "") -> Router:
+def create_router(db: Database, monitor: Monitor | None, contact_username: str = "", *,
+                  mcp_oauth: McpOAuth | None = None) -> Router:
     """Register Telegram handlers for access, grades, and administration."""
     router = Router()
     guard = AccessMiddleware(db, contact_username)
     router.message.outer_middleware(guard)
     router.callback_query.outer_middleware(guard)
+    if mcp_oauth is not None:
+        register_mcp_handlers(router, mcp_oauth)
     menu_labels = {button.text for row in menu(True).keyboard for button in row}
     check_emoji_id: str | None = None
     check_emoji_checked = False
@@ -548,6 +553,10 @@ def create_router(db: Database, monitor: Monitor | None, contact_username: str =
     @router.message(CommandStart())
     async def start(message: Message, state: FSMContext) -> None:
         """Handle the start interaction."""
+        payload = (message.text or "").partition(" ")[2].strip()
+        if payload.startswith("mcp_"):
+            await start_mcp_consent(message, mcp_oauth, payload.removeprefix("mcp_"))
+            return
         await state.clear()
         user_id = message.from_user.id
         if db.blocked(user_id):
@@ -558,7 +567,7 @@ def create_router(db: Database, monitor: Monitor | None, contact_username: str =
             await message.answer(messages.render("registration.intro"), parse_mode="HTML")
             return
         if not db.authorized(user_id):
-            token = (message.text or "").partition(" ")[2].strip()
+            token = payload
             contact = contact_username.strip().lstrip("@")
             suffix = f" @{contact}" if contact else ""
             if not token:
@@ -2058,21 +2067,41 @@ def create_router(db: Database, monitor: Monitor | None, contact_username: str =
 
 
 async def run_bot(db: Database, token: str, interval: int, contact_username: str = "",
-                  proxy_url: str | None = None) -> None:
-    """Run polling, cache refresh, and notification delivery."""
+                  proxy_url: str | None = None, *, mcp_config: McpConfig | None = None) -> None:
+    """Run polling, cache refresh, delivery and optional MCP on the same database owner."""
     if db.admin_id() is None:
         raise ValueError("Назначьте админа: gradebot admin TELEGRAM_ID")
     async with network_sessions(proxy_url) as (telegram, session), Bot(token=token, session=telegram) as bot:
         monitor = Monitor(db, session, bot, interval)
         dispatcher = Dispatcher(storage=MemoryStorage(), events_isolation=SimpleEventIsolation())
-        dispatcher.include_router(create_router(db, monitor, contact_username))
-        task = asyncio.create_task(monitor.run(interval))
-        delivery = asyncio.create_task(monitor.run_delivery())
-        try:
-            await dispatcher.start_polling(bot)
-        finally:
-            task.cancel()
-            delivery.cancel()
-            for background in (task, delivery):
-                with contextlib.suppress(asyncio.CancelledError):
-                    await background
+        mcp_oauth = None
+        web = contextlib.nullcontext()
+        if mcp_config is not None:
+            from .mcp_http import serve_mcp
+
+            identity = await bot.me()
+            mcp_oauth = McpOAuth(db, mcp_config, identity.username or "")
+            web = serve_mcp(mcp_oauth, interval)
+        dispatcher.include_router(create_router(db, monitor, contact_username, mcp_oauth=mcp_oauth))
+        async with web as http_task:
+            refresh = asyncio.create_task(monitor.run(interval))
+            delivery = asyncio.create_task(monitor.run_delivery())
+            try:
+                if http_task is None:
+                    await dispatcher.start_polling(bot)
+                else:
+                    polling = asyncio.create_task(dispatcher.start_polling(bot))
+                    done, _ = await asyncio.wait((polling, http_task), return_when=asyncio.FIRST_COMPLETED)
+                    if http_task in done:
+                        if not polling.done():
+                            await dispatcher.stop_polling()
+                            await polling
+                        await http_task
+                        raise RuntimeError("The MCP HTTP server stopped unexpectedly")
+                    await polling
+            finally:
+                for task in (refresh, delivery):
+                    task.cancel()
+                for task in (refresh, delivery):
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
