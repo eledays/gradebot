@@ -80,7 +80,6 @@ def create_router(
     router.callback_query.register(
         preferences.change_setting, F.data.in_({"settings:grades", "settings:public", "settings:greeting"})
     )
-    router.message.register(access.private_only, F.chat.type != "private")
     router.message.register(access.start, CommandStart())
     router.message.register(access.admin_name, Dialog.admin_name, F.text, ~F.text.startswith("/"))
     router.message.register(access.join_name, access.has_join_draft, F.text, ~F.text.startswith("/"))

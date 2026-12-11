@@ -27,8 +27,12 @@ class AccessMiddleware(BaseMiddleware):
     ) -> object:
         """Reject unauthorized updates before dispatching their handlers."""
         user = event.from_user
+        if isinstance(event, Message) and event.chat.type != "private":
+            if user and self.db.authorized(user.id):
+                await event.answer(messages.render("access.private"))
+            return
         start = (
-            isinstance(event, Message) and bool(event.text) and event.text.split(maxsplit=1)[0] == "/start"
+            isinstance(event, Message) and bool(event.text) and event.text.split(maxsplit=1)[:1] == ["/start"]
         )
         pending = (
             user
@@ -48,10 +52,12 @@ class AccessMiddleware(BaseMiddleware):
                 await data["state"].clear()
                 await event.answer(text, reply_markup=ReplyKeyboardRemove())
             return
-        if isinstance(event, CallbackQuery) and isinstance(event.message, Message):
-            if event.message.chat.type != "private":
-                await event.answer(messages.render("access.private"), show_alert=True)
-                return
+        if isinstance(event, CallbackQuery) and (
+            event.inline_message_id is not None
+            or (event.message is not None and event.message.chat.type != "private")
+        ):
+            await event.answer(messages.render("access.private"), show_alert=True)
+            return
         try:
             return await handler(event, data)
         except Exception as exc:

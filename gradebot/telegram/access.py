@@ -21,11 +21,6 @@ from .states import Dialog
 from .ui import given_name, menu, registration_summary
 
 
-async def private_only(message: Message) -> None:
-    """Handle the private only interaction."""
-    await message.answer(messages.render("replies.private_only_1"))
-
-
 async def start(message: Message, ctx: BotContext, state: FSMContext) -> None:
     """Handle the start interaction."""
     payload = (message.text or "").partition(" ")[2].strip()

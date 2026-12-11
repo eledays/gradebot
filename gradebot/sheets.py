@@ -1,10 +1,13 @@
 """CSV transport and conservative, order-independent name matching."""
 
+import asyncio
 import csv
 import io
 import json
 import re
 from collections import Counter
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from itertools import permutations
@@ -12,6 +15,7 @@ from typing import Literal, TypedDict
 from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
+from yarl import URL
 
 LookupStatus = Literal["found", "missing", "ambiguous"]
 
@@ -31,7 +35,10 @@ class SheetError(ValueError):
 
 def export_url(url: str) -> str:
     """Validate a Google Sheets URL and build its CSV export URL."""
-    parts = urlsplit(url.strip())
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        raise SheetError("Неверная ссылка на таблицу") from None
     match = re.fullmatch(r"/spreadsheets/d/([A-Za-z0-9_-]{1,200})(?:/[^?]*)?", parts.path)
     if parts.scheme != "https" or parts.netloc != "docs.google.com" or not match:
         raise SheetError("Нужна ссылка https://docs.google.com/spreadsheets/d/.../edit#gid=...")
@@ -220,12 +227,39 @@ class IndexedSheetLookup:
         return self.sheet.lookup(name)
 
 
+@asynccontextmanager
+async def _google_response(session: aiohttp.ClientSession, url: str) -> AsyncIterator[aiohttp.ClientResponse]:
+    """Follow only HTTPS redirects to Google Sheets export hosts within one timeout."""
+    async with asyncio.timeout(30):
+        for _ in range(6):
+            async with session.get(url, allow_redirects=False) as response:
+                if response.status not in {301, 302, 303, 307, 308}:
+                    yield response
+                    return
+                location = response.headers.get("Location")
+                if not location:
+                    raise SheetError("Google вернул перенаправление без адреса")
+                try:
+                    target = URL(url).join(URL(location))
+                    host = target.raw_host or ""
+                    allowed = (
+                        target.scheme == "https" and target.port == 443 and target.raw_user is None
+                        and (host == "docs.google.com" or host.endswith(".googleusercontent.com"))
+                    )
+                except ValueError:
+                    allowed = False
+                if not allowed:
+                    raise SheetError("Лист недоступен по публичной ссылке Google")
+                url = str(target)
+        raise SheetError("Слишком много перенаправлений при загрузке листа")
+
+
 async def fetch_sheet(session: aiohttp.ClientSession, url: str, header_row: int = 1,
                       name_columns: tuple[int, ...] = (1,), *, header_start: int | None = None,
                       grade_columns: tuple[int, ...] | None = None,
                       raw: bool = False) -> Sheet | list[list[str]]:
     """Download and parse a sheet with size and timeout limits."""
-    async with session.get(export_url(url), timeout=aiohttp.ClientTimeout(total=30)) as response:
+    async with _google_response(session, export_url(url)) as response:
         if response.status != 200:
             raise SheetError(f"Google вернул HTTP {response.status}; проверьте доступ по ссылке")
         data = bytearray()
@@ -236,7 +270,10 @@ async def fetch_sheet(session: aiohttp.ClientSession, url: str, header_row: int 
         text = data.decode("utf-8-sig")
         if "text/html" in response.headers.get("Content-Type", "") or text.lstrip().startswith("<"):
             raise SheetError("Google вернул страницу вместо CSV; откройте доступ на чтение по ссылке")
-        rows = list(csv.reader(io.StringIO(text)))
+        try:
+            rows = list(csv.reader(io.StringIO(text, newline="")))
+        except csv.Error:
+            raise SheetError("Не удалось прочитать CSV листа") from None
         if raw:
             return rows
         try:
@@ -330,7 +367,7 @@ async def discover_sheets(session: aiohttp.ClientSession, url: str) -> list[dict
     """Find publicly accessible tabs in a Google workbook."""
     canonical = sheet_url(url)
     base = canonical.split("/edit")[0]
-    async with session.get(base + "/htmlview", timeout=aiohttp.ClientTimeout(total=30)) as response:
+    async with _google_response(session, base + "/htmlview") as response:
         if response.status != 200:
             raise SheetError(f"Google вернул HTTP {response.status}; проверьте доступ по ссылке")
         data = bytearray()
