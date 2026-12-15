@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from ipaddress import ip_address, ip_network
@@ -22,6 +23,7 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyHttpUrl, AnyUrl
 
 from .db import Database
+from .groups import Groups
 
 SCOPE = "grades:read"
 REQUEST_LIFETIME = 300
@@ -151,16 +153,38 @@ def _validate_redirect(value: str) -> None:
 class McpOAuth:
     """Use the SDK's OAuth handlers with Gradebot's persistent consent and tokens."""
 
-    def __init__(self, db: Database, config: McpConfig, bot_username: str) -> None:
+    def __init__(self, db: Database, config: McpConfig, bot_username: str, groups: Groups | None = None) -> None:
         """Connect the OAuth provider to the bot's database."""
         if not re.fullmatch(r"[A-Za-z0-9_]{5,32}", bot_username):
             raise ValueError("Для MCP требуется username Telegram-бота")
+        self.groups = groups
         self.db, self.config, self.bot_username = db, config, bot_username
         self._chatgpt_client = OAuthClientInformationFull(
             client_id=CHATGPT_CLIENT_ID, client_name="ChatGPT", redirect_uris=[CHATGPT_CALLBACK],
             token_endpoint_auth_method="none", scope=SCOPE, response_types=["code"],
             grant_types=["authorization_code", "refresh_token"],
         )
+
+    def locate(self, match: Callable[[Database], object]) -> Database:
+        """Route by a verified secret or live membership, never a local numeric ID."""
+        if self.groups:
+            for store in self.groups.stores.values():
+                if match(store):
+                    return store
+        # The caller always validates the credential in the selected store.
+        return self.db
+
+    def account(self, user: int) -> Database:
+        """Resolve the private Telegram sender's group."""
+        return self.locate(lambda db: db.authorized(user))
+
+    def browser(self, request_id: str, browser_hash: str) -> Database:
+        """Continue browser consent after Telegram has bound the group."""
+        return self.locate(lambda db: db.mcp_browser_request(request_id, browser_hash))
+
+    def access_store(self, hashed: str) -> Database:
+        """Resolve the group holding a live connection."""
+        return self.locate(lambda db: db.mcp_access(hashed))
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         """Resolve pre-registered client metadata without a network request."""
@@ -184,7 +208,8 @@ class McpOAuth:
         self, client: OAuthClientInformationFull, authorization_code: str,
     ) -> AuthorizationCode | None:
         """Load the stored challenge so the SDK can verify PKCE and redirect binding."""
-        row = self.db.mcp_code(digest(authorization_code), self.config.client_key(client))
+        store = self.locate(lambda db: db.mcp_code(digest(authorization_code), self.config.client_key(client)))
+        row = store.mcp_code(digest(authorization_code), self.config.client_key(client))
         if row is None:
             return None
         return AuthorizationCode(
@@ -197,9 +222,10 @@ class McpOAuth:
         self, client: OAuthClientInformationFull, authorization_code: AuthorizationCode,
     ) -> OAuthToken:
         """Consume a verified authorization code and create its tokens."""
+        store = self.locate(lambda db: db.mcp_code(digest(authorization_code.code), self.config.client_key(client)))
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         now = int(time.time())
-        if not self.db.exchange_mcp_code(
+        if not store.exchange_mcp_code(
             digest(authorization_code.code), self.config.client_key(client), digest(access), digest(refresh),
             now + ACCESS_LIFETIME, now + CONNECTION_LIFETIME,
         ):
@@ -208,7 +234,8 @@ class McpOAuth:
 
     async def load_refresh_token(self, client: OAuthClientInformationFull, refresh_token: str) -> RefreshToken | None:
         """Load a token bound to this client, including a spent token for replay detection."""
-        row = self.db.mcp_refresh(digest(refresh_token), self.config.client_key(client))
+        store = self.locate(lambda db: db.mcp_refresh(digest(refresh_token), self.config.client_key(client)))
+        row = store.mcp_refresh(digest(refresh_token), self.config.client_key(client))
         if row is None:
             return None
         return RefreshToken(token=refresh_token, client_id=row["client_id"], scopes=[SCOPE], expires_at=row["expires_at"])
@@ -217,10 +244,11 @@ class McpOAuth:
         self, client: OAuthClientInformationFull, refresh_token: RefreshToken, scopes: list[str],
     ) -> OAuthToken:
         """Rotate both tokens and keep the original connection expiry."""
+        store = self.locate(lambda db: db.mcp_refresh(digest(refresh_token.token), self.config.client_key(client)))
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         now = int(time.time())
         expires = min(refresh_token.expires_at or now, now + ACCESS_LIFETIME)
-        if not self.db.rotate_mcp_tokens(
+        if not store.rotate_mcp_tokens(
             digest(refresh_token.token), self.config.client_key(client), digest(access), digest(refresh), expires,
         ):
             raise TokenError("invalid_grant", "The connection has expired or was revoked")
@@ -228,10 +256,11 @@ class McpOAuth:
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         """Resolve the authenticated Telegram account and recheck live access."""
+        store = self.access_store(digest(token))
         if not re.fullmatch(SECRET_PATTERN, token):
             return None
-        row = self.db.mcp_access(digest(token))
-        if row is None or self.db.mcp_profile(row["telegram_id"]) is None:
+        row = store.mcp_access(digest(token))
+        if row is None or store.mcp_profile(row["telegram_id"]) is None:
             return None
         if self.client_name(row["client_id"], row["client_key"]) is None:
             return None
@@ -242,7 +271,8 @@ class McpOAuth:
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         """Revoke the entire connection for either token."""
-        self.db.revoke_mcp_token(digest(token.token), token.client_id)
+        for db in self.groups.stores.values() if self.groups else [self.db]:
+            db.revoke_mcp_token(digest(token.token), token.client_id)
 
     def client_name(self, client_id: str, client_key: str) -> str | None:
         """Show the trusted, configured name only for the original registration."""

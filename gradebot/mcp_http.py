@@ -96,35 +96,35 @@ def create_mcp_app(oauth: McpOAuth, interval: int) -> Starlette:
         auth_server_provider=oauth,
         middleware=[_audit_discovery],
     )
-    data = GradeData(oauth.db, interval)
 
-    def caller() -> int:
+    def caller() -> tuple[int, GradeData]:
         """Recheck live consent before disclosing anything, including sheet metadata."""
         token = get_access_token()
         if token is None or token.subject is None:
             raise ToolError("The connection is no longer authorized")
         telegram_id = int(token.subject)
-        row = oauth.db.mcp_access(digest(token.token))
-        if row is None or oauth.db.mcp_profile(telegram_id) is None:
+        store = oauth.access_store(digest(token.token))
+        row = store.mcp_access(digest(token.token))
+        if row is None or row["telegram_id"] != telegram_id or store.mcp_profile(telegram_id) is None:
             raise ToolError("The connection is no longer authorized")
-        return telegram_id
+        return telegram_id, GradeData(store, interval)
 
     @server.tool(annotations=READ_ONLY, meta=TOOL_AUTH, structured_output=True)
     async def list_grade_sheets() -> SheetsOutput:
         """List approved sheets grouped by Google Sheets file. Use sheet_id for grade and status calls."""
-        caller()
+        _, data = caller()
         return {"workbooks": data.list_sheets()}
 
     @server.tool(annotations=READ_ONLY, meta=TOOL_AUTH, structured_output=True)
     async def get_sheet_status(sheet_id: SheetId) -> StatusOutput:
         """Get one sheet's layout, cached record count and last successful fetch in UTC."""
-        caller()
+        _, data = caller()
         return {"sheet": data.sheet_status(sheet_id)}
 
     @server.tool(annotations=READ_ONLY, meta=TOOL_AUTH, structured_output=True)
     async def get_my_grades(sheet_ids: SheetId | SheetIds | None = None) -> GradesOutput:
         """Read your grades from cached sheets. Omit sheet_ids for all, or pass one ID or an array of IDs."""
-        telegram_id = caller()
+        telegram_id, data = caller()
         ids = [sheet_ids] if isinstance(sheet_ids, int) else sheet_ids
         return {"sheets": data.my_grades(telegram_id, ids)}
 

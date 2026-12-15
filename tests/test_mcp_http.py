@@ -377,3 +377,32 @@ async def test_chatgpt_cimd_accepts_only_the_registered_id_and_callback(oauth: M
             response = await client.get("/authorize", params=params | change)
             assert response.status_code == 400
             assert "location" not in response.headers
+
+
+async def test_secondary_group_mcp_consent(oauth: McpOAuth) -> None:
+    """Keep approvals and tokens in the sender's group despite overlapping local IDs."""
+    from gradebot.groups import Groups
+    from gradebot.monitor import GroupMonitors, Monitor
+
+    groups = Groups(oauth.db)
+    oauth.groups = groups
+    other = groups.stores[groups.save("Second")]
+    other.register(300, "Alpha Beta")
+    dispatcher = Dispatcher()
+    _, bot = _dispatch(oauth)
+    monitor = Monitor(oauth.db, None, bot)
+    dispatcher.include_router(create_router(oauth.db, monitor, mcp_oauth=oauth,
+                                            groups=groups, monitors=GroupMonitors(monitor)))
+    app = create_mcp_app(oauth, 60)
+    async with AsyncClient(transport=ASGITransport(app), base_url=ORIGIN) as client:
+        url, challenge = await _begin(client)
+        await _send(dispatcher, bot, 300, f"/start mcp_{challenge}")
+        approve = bot.session.await_args.args[1].reply_markup.inline_keyboard[0][0].callback_data
+        await _send(dispatcher, bot, 300, approve, callback=True)
+        token = (await _code_exchange(client, await _finish(client, url))).json()["access_token"]
+        assert oauth.access_store(digest(token)) is other
+        assert (await oauth.load_access_token(token)).subject == "300"
+        assert oauth.db.mcp_access(digest(token)) is None
+        other.block(300)
+        assert await oauth.load_access_token(token) is None
+    groups.close()

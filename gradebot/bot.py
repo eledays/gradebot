@@ -5,8 +5,9 @@ from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 
 from .db import Database
+from .groups import Groups
 from .mcp_auth import McpConfig, McpOAuth
-from .monitor import Monitor
+from .monitor import GroupMonitors, Monitor
 from .network import network_sessions
 from .telegram.layout import parse_spec as parse_spec
 from .telegram.middleware import AccessMiddleware as AccessMiddleware
@@ -29,10 +30,16 @@ async def run_bot(
     mcp_config: McpConfig | None = None,
 ) -> None:
     """Run polling, cache refresh, delivery and optional MCP on the same database owner."""
-    if db.admin_id() is None:
+    if not db.global_ids() and db.admin_id() is None:
         raise ValueError("Назначьте админа: gradebot admin TELEGRAM_ID")
-    async with network_sessions(proxy_url) as (telegram, session), Bot(token=token, session=telegram) as bot:
+    async with (
+        network_sessions(proxy_url) as (telegram, session),
+        Bot(token=token, session=telegram) as bot,
+        contextlib.AsyncExitStack() as stack,
+    ):
+        groups = stack.enter_context(contextlib.closing(Groups(db)))
         monitor = Monitor(db, session, bot, interval)
+        monitors = GroupMonitors(monitor)
         dispatcher = Dispatcher(storage=MemoryStorage(), events_isolation=SimpleEventIsolation())
         mcp_oauth = None
         web = contextlib.nullcontext()
@@ -40,12 +47,15 @@ async def run_bot(
             from .mcp_http import serve_mcp
 
             identity = await bot.me()
-            mcp_oauth = McpOAuth(db, mcp_config, identity.username or "")
+            mcp_oauth = McpOAuth(db, mcp_config, identity.username or "", groups)
             web = serve_mcp(mcp_oauth, interval)
-        dispatcher.include_router(create_router(db, monitor, contact_username, mcp_oauth=mcp_oauth))
+        dispatcher.include_router(
+            create_router(
+                db, monitor, contact_username, mcp_oauth=mcp_oauth, groups=groups, monitors=monitors
+            )
+        )
         async with web as http_task:
-            refresh = asyncio.create_task(monitor.run(interval))
-            delivery = asyncio.create_task(monitor.run_delivery())
+            refresh = asyncio.create_task(monitors.run(groups.stores))
             try:
                 if http_task is None:
                     await dispatcher.start_polling(bot)
@@ -60,8 +70,6 @@ async def run_bot(
                         raise RuntimeError("The MCP HTTP server stopped unexpectedly")
                     await polling
             finally:
-                for task in (refresh, delivery):
-                    task.cancel()
-                for task in (refresh, delivery):
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await task
+                refresh.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await refresh

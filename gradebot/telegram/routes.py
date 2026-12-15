@@ -5,10 +5,11 @@ from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 
 from ..db import Database
+from ..groups import Groups
 from ..mcp_auth import McpOAuth
 from ..mcp_telegram import register_mcp_handlers
 from ..messages import messages
-from ..monitor import Monitor
+from ..monitor import GroupMonitors, Monitor
 from . import (
     access,
     columns,
@@ -23,27 +24,32 @@ from . import (
     workbooks,
 )
 from .context import BotContext
+from .groups import GroupDispatch
 from .middleware import AccessMiddleware
 from .states import Dialog
 from .ui import menu
 
 
 def create_router(
-    db: Database, monitor: Monitor | None, contact_username: str = "", *, mcp_oauth: McpOAuth | None = None
+    db: Database, monitor: Monitor | None, contact_username: str = "", *, mcp_oauth: McpOAuth | None = None,
+    groups: Groups | None = None, monitors: GroupMonitors | None = None
 ) -> Router:
     """Register Telegram handlers for access, grades, and administration."""
     router = Router()
-    guard = AccessMiddleware(db, contact_username)
+    context = BotContext(db, monitor, contact_username, mcp_oauth)
+    if groups is not None and monitors is not None:
+        guard = GroupDispatch(groups, monitors, context)
+    else:
+        guard = AccessMiddleware(db, contact_username)
     router.message.outer_middleware(guard)
     router.callback_query.outer_middleware(guard)
     if mcp_oauth is not None:
         register_mcp_handlers(router, mcp_oauth)
     menu_labels = {button.text for row in menu(True).keyboard for button in row}
-    context = BotContext(db, monitor, contact_username, mcp_oauth)
 
     async def inject_context(handler: Callable[..., Awaitable[Any]], event: Any, data: dict[str, Any]) -> Any:
         """Provide the same application services to filters and handlers."""
-        data["ctx"] = context
+        data.setdefault("ctx", context)
         return await handler(event, data)
 
     router.message.outer_middleware(inject_context)

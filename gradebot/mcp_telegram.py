@@ -16,7 +16,7 @@ async def start_mcp_consent(message: Message, oauth: McpOAuth | None, challenge:
     if oauth is None:
         await message.answer(messages.render("mcp.disabled"))
         return
-    if message.from_user is None or oauth.db.mcp_profile(message.from_user.id) is None:
+    if message.from_user is None or oauth.account(message.from_user.id).mcp_profile(message.from_user.id) is None:
         await message.answer(messages.render("mcp.profile_required"))
         return
     row = oauth.db.mcp_telegram_request(digest(challenge)) if re.fullmatch(SECRET_PATTERN, challenge) else None
@@ -41,7 +41,7 @@ def register_mcp_handlers(router: Router, oauth: McpOAuth) -> None:
     @router.message(Command("mcp"), F.chat.type == "private")
     async def setup(message: Message) -> None:
         """Show the steps and public server URL for this bot."""
-        if message.from_user is None or db.mcp_profile(message.from_user.id) is None:
+        if message.from_user is None or oauth.account(message.from_user.id).mcp_profile(message.from_user.id) is None:
             await message.answer(messages.render("mcp.profile_required"))
             return
         await message.answer(messages.render("mcp.setup", url=oauth.config.resource), parse_mode="HTML")
@@ -57,7 +57,10 @@ def register_mcp_handlers(router: Router, oauth: McpOAuth) -> None:
         hashed = digest(challenge)
         row = db.mcp_telegram_request(hashed)
         client_is_current = row is not None and oauth.client_name(row["client_id"], row["client_key"]) is not None
-        if not client_is_current or not db.decide_mcp_request(hashed, callback.from_user.id, allow=allow):
+        store = oauth.account(callback.from_user.id)
+        if (not client_is_current or not store.mcp_profile(callback.from_user.id)
+                or not db.transfer_request(hashed, store)
+                or not store.decide_mcp_request(hashed, callback.from_user.id, allow=allow)):
             await callback.answer(messages.render("mcp.expired"), show_alert=True)
             return
         await callback.answer()
@@ -69,7 +72,7 @@ def register_mcp_handlers(router: Router, oauth: McpOAuth) -> None:
         if message.from_user is None:
             return
         buttons = []
-        for row in db.mcp_connections(message.from_user.id):
+        for row in oauth.account(message.from_user.id).mcp_connections(message.from_user.id):
             client = oauth.client_name(row["client_id"], row["client_key"])
             if client is not None:
                 buttons.append([InlineKeyboardButton(
@@ -90,5 +93,5 @@ def register_mcp_handlers(router: Router, oauth: McpOAuth) -> None:
             await callback.answer()
             return
         connection = int((callback.data or "").split(":", 1)[1])
-        revoked = connection < 2**63 and db.revoke_mcp_connection(connection, callback.from_user.id)
+        revoked = connection < 2**63 and oauth.account(callback.from_user.id).revoke_mcp_connection(connection, callback.from_user.id)
         await callback.answer(messages.render("mcp.revoked" if revoked else "mcp.connection_missing"), show_alert=True)

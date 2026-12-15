@@ -18,14 +18,18 @@ from gradebot.sheets import Sheet
 
 
 @pytest.fixture
-def app(tmp_path):
+def app(tmp_path, request):
     db = Database(str(tmp_path / "access.sqlite3"))
     db.execute("INSERT INTO settings VALUES('admin','999')")
     bot = Bot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk")
     bot.session = AsyncMock()
     monitor = Monitor(db, None, bot)
     dispatcher = Dispatcher(events_isolation=SimpleEventIsolation())
-    dispatcher.include_router(create_router(db, monitor, "group_admin"))
+    from gradebot.groups import Groups
+    from gradebot.monitor import GroupMonitors
+
+    groups = Groups(db) if getattr(request, "param", False) else None
+    dispatcher.include_router(create_router(db, monitor, "group_admin", groups=groups, monitors=GroupMonitors(monitor)))
 
     class App:
         async def send(self, text=None, user_id=999, username=None, shared=None, contact=None):
@@ -69,7 +73,10 @@ def app(tmp_path):
     instance = App()
     instance.db, instance.bot, instance.monitor = db, bot, monitor
     instance.dispatcher = dispatcher
+    instance.groups = groups
     yield instance
+    if groups:
+        groups.close()
     db.close()
 
 
@@ -494,3 +501,43 @@ async def test_rename_uses_local_id_from_members(app):
 
     assert app.db.member_name(123) == "Петров Петр"
     assert app.db.user_name(123) == "Петров Петр"
+
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_group_roles_invites_and_help(app) -> None:
+    """Simulate global administration, student onboarding and immediate demotion."""
+    await app.send("/newgroup БПИ261")
+    other = app.groups.stores[2]
+    await app.send("/leader 2 101")
+    assert other.admin_id() == 101
+    await app.send("/start", 101)
+    await app.send("Alpha Beta", 101)
+    assert other.user_name(101)
+    await app.send("/newgroup Third", 101)
+    assert len(app.groups.stores) == 2
+    await app.send("/start " + other.create_invitation(), 102)
+    await app.send("Gamma Delta", 102)
+    assert other.authorized(102) and not app.db.authorized(102)
+    await app.send("/help", 102)
+    assert "БПИ261" in app.replies()[-1] and "tg://user?id=101" in app.replies()[-1]
+    await app.send("/start " + app.db.create_invitation(), 102)
+    assert not app.db.has_join_draft(102)
+    await app.send("/name", 102)
+    await app.send("Beta Gamma", 102)
+    decision = app.bot.session.await_args.args[1].reply_markup.inline_keyboard[0][0].callback_data
+    await app.click(decision, 999)
+    assert other.name_request(102)
+    await app.click(decision, 101)
+    assert not other.name_request(102)
+    await app.send("/global 103")
+    await app.send("/users 2", 103)
+    assert "102" in app.replies()[-1]
+    await app.send("/grades", 103)
+    assert not app.groups.membership(103)
+    await app.send("/leader 2 102", 103)
+    await app.send("/members", 101)
+    assert other.admin_id() == 102
+    assert "Beta Gamma" not in app.replies()[-1]
+    await app.send("/unglobal 103")
+    await app.send("/unleader 2", 103)
+    assert other.admin_id() == 102

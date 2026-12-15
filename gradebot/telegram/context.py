@@ -12,6 +12,7 @@ from aiogram.types import (
 )
 
 from ..db import Database, ExtensionWorkbook
+from ..groups import Groups
 from ..mcp_auth import McpOAuth
 from ..messages import messages
 from ..monitor import Monitor
@@ -27,6 +28,7 @@ class BotContext:
     monitor: Monitor | None
     contact_username: str
     mcp_oauth: McpOAuth | None
+    groups: Groups | None = None
     check_emoji_id: str | None = None
     check_emoji_checked: bool = False
     check_emoji_usable: bool = True
@@ -66,7 +68,7 @@ class BotContext:
         """Render help with the current cache time and user role."""
         name = self.db.user_name(user_id)
         timestamp = self.db.latest_cache_timestamp()
-        return help_message(
+        text = help_message(
             self.monitor.interval,
             self.contact_username,
             admin=user_id == self.db.admin_id(),
@@ -74,6 +76,17 @@ class BotContext:
             fetched_at=timestamp,
             mcp_enabled=self.mcp_oauth is not None,
         )
+
+        if self.groups:
+            if user_id in self.groups.root.global_ids():
+                text += "\n\n" + messages.render("groups.hint")
+            name = next(row["name"] for row in self.groups.root.directory_rows()
+                        if self.groups.stores[row["id"]] is self.db)
+            leader = self.db.admin_id()
+            contact = (messages.render("groups.contact", name=name, leader=leader)
+                       if leader else messages.render("groups.vacant", name=name))
+            text += "\n\n" + contact
+        return text
 
     def registered(self, user_id: int) -> bool:
         """Check whether a user has an active profile."""

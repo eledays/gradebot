@@ -80,6 +80,25 @@ class McpStore(Connection):
             (approval_hash, time.time()),
         ).fetchone()
 
+    def transfer_request(self, approval_hash: str, destination: "McpStore") -> bool:
+        """Move an unbound request once, before resolving the group's local user ID."""
+        if destination is self:
+            return True
+        # Consume first. A crash between databases forces fresh consent, never two grants.
+        with self.conn:
+            row = self.conn.execute(
+                "DELETE FROM mcp_requests WHERE approval_hash=? AND expires_at>? "
+                "AND user_id IS NULL RETURNING *", (approval_hash, time.time())
+            ).fetchone()
+        if row is None:
+            return False
+        with destination.conn:
+            destination.conn.execute("DELETE FROM mcp_requests WHERE expires_at<=?", (time.time(),))
+            destination.conn.execute("DELETE FROM mcp_connections WHERE expires_at<=?", (time.time(),))
+            placeholders = ",".join("?" for _ in row)
+            destination.conn.execute(f"INSERT INTO mcp_requests VALUES({placeholders})", tuple(row))
+        return True
+
     def decide_mcp_request(self, approval_hash: str, telegram_id: int, *, allow: bool) -> bool:
         """Consume a pending approval once, using the authorized sender as its owner."""
         with self.conn:

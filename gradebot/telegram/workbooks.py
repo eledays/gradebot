@@ -407,6 +407,12 @@ async def save_title(message: Message, ctx: BotContext, state: FSMContext) -> No
             busy = None
             await message.answer(messages.render("replies.save_link_3"))
             return
+        if ctx.db.admin_id() is None:
+            await state.clear()
+            await delete_temporary(busy)
+            busy = None
+            await message.answer(messages.render("groups.unavailable"))
+            return
         proposal_id = ctx.db.add_sheet(
             title,
             data["url"],

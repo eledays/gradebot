@@ -62,7 +62,7 @@ class BrowserConsent:
     async def status(self, request: Request) -> Response:
         """Poll only the current browser's approval, without disclosing any identity."""
         request_id, secret = _browser_credentials(request)
-        row = self.oauth.db.mcp_browser_request(request_id, digest(secret)) if secret else None
+        row = self.oauth.browser(request_id, digest(secret)).mcp_browser_request(request_id, digest(secret)) if secret else None
         if row is None:
             return JSONResponse({"ready": False}, status_code=410)
         return JSONResponse({"ready": row["user_id"] is not None or bool(row["denied"])})
@@ -84,17 +84,18 @@ class BrowserConsent:
             ):
                 return Response(status_code=403)
         browser_hash = digest(browser_secret)
-        row = self.oauth.db.mcp_browser_request(request_id, browser_hash)
+        db = self.oauth.browser(request_id, browser_hash)
+        row = db.mcp_browser_request(request_id, browser_hash)
         client_name = self.oauth.client_name(row["client_id"], row["client_key"]) if row else None
         if row is None or client_name is None:
             return expired_page()
         if request.method == "POST":
             fields = {"state": row["state"], "iss": self.oauth.config.issuer}
-            if row["denied"] and self.oauth.db.discard_mcp_denial(request_id, browser_hash):
+            if row["denied"] and db.discard_mcp_denial(request_id, browser_hash):
                 fields["error"] = "access_denied"
             elif row["user_id"] is not None:
                 code = secrets.token_urlsafe(32)
-                if not self.oauth.db.issue_mcp_code(
+                if not db.issue_mcp_code(
                     request_id,
                     browser_hash,
                     row["client_key"],
