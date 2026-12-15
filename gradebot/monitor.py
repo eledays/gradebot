@@ -4,9 +4,10 @@ import logging
 import re
 import sqlite3
 import time
+from collections.abc import Callable, Coroutine
 from datetime import datetime
 from decimal import Decimal
-from typing import TypedDict
+from typing import Any, TypedDict, TypeVar
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -18,7 +19,7 @@ from .db import Database
 from .logging_setup import audit
 from .messages import messages
 from .presentation import bold, paginate, safe_lines, table_link, view_markup
-from .sheets import IndexedSheetLookup, Sheet, discover_sheets, fetch_sheet
+from .sheets import IndexedSheetLookup, Sheet, SheetError, discover_sheets, export_url, fetch_sheet
 from .structure import (
     header_signature,
     structure_message,
@@ -117,6 +118,50 @@ def subject_pages(report: GradeReport) -> list[str]:
     return pages
 
 
+T = TypeVar("T")
+
+
+class RefreshBatch:
+    """Share downloads across scheduled scans, never their snapshots or notifications."""
+
+    def __init__(self) -> None:
+        """Keep even failed requests until this refresh finishes."""
+        self.tasks: dict[tuple, asyncio.Task[Any]] = {}
+        self.limit = asyncio.Semaphore(4)
+
+    async def once(self, key: tuple, load: Callable[[], Coroutine[Any, Any, T]]) -> T:
+        """Coalesce concurrent reads with the same canonical source."""
+        async def read() -> T:
+            """Bound simultaneous Google requests across groups."""
+            async with self.limit:
+                return await load()
+
+        if key not in self.tasks:
+            self.tasks[key] = asyncio.create_task(read())
+        return await self.tasks[key]
+
+    async def sheet(self, session: aiohttp.ClientSession, source: sqlite3.Row) -> Sheet:
+        """Parse CSV once and reuse identical layouts across groups."""
+        url = source["url"]
+        key = export_url(url)
+        rows = await self.once((key,), lambda: fetch_sheet(session, url, raw=True))
+
+        async def parse() -> Sheet:
+            """Preserve raw headers for structure alerts on invalid layouts."""
+            options = json.loads(source["parser_options"])
+            if options.get("grade_columns"):
+                options["grade_columns"] = tuple(options["grade_columns"])
+            try:
+                return Sheet(rows, source["header_row"], tuple(json.loads(source["name_columns"])), **options)
+            except SheetError as exc:
+                exc.rows = rows
+                raise
+
+        return await self.once(
+            (key, source["header_row"], source["name_columns"], source["parser_options"]), parse
+        )
+
+
 class Monitor:
     def __init__(self, db: Database, session: aiohttp.ClientSession | None,
                  bot: Bot, interval: int = 60) -> None:
@@ -209,7 +254,7 @@ class Monitor:
         )
         return int(changed and admin is not None)
 
-    async def scan(self, *, scheduled: bool = False) -> ScanResult | None:
+    async def scan(self, *, scheduled: bool = False, batch: RefreshBatch | None = None) -> ScanResult | None:
         """Refresh cached sheets and queue detected changes."""
         async with self.scan_lock:
             # A manual refresh may have moved the deadline while the scheduler waited.
@@ -218,7 +263,7 @@ class Monitor:
             started = time.monotonic()
             audit("refresh_started", mode="scheduled" if scheduled else "manual")
             try:
-                result = await self._scan()
+                result = await self._scan(batch) if batch else await self._scan()
                 audit(
                     "refresh_finished",
                     updated=result["updated"],
@@ -234,7 +279,7 @@ class Monitor:
                 self.next_refresh = time.monotonic() + self.interval
                 self.schedule_changed.set()
 
-    async def _scan(self) -> ScanResult:
+    async def _scan(self, batch: RefreshBatch | None = None) -> ScanResult:
         """Fetch all sheets and update persistent state under the monitor lock."""
         fetched, failed, structures, workbooks = [], [], [], []
         notifications = 0
@@ -242,7 +287,10 @@ class Monitor:
         # Discover each workbook once, even if many of its tabs are saved.
         for url in dict.fromkeys(workbook_url(sheet["url"]) for sheet in sheets):
             try:
-                tabs = await self.discover(url + "/edit")
+                if batch:
+                    tabs = await batch.once(("tabs", url), lambda url=url: self.discover(url + "/edit"))
+                else:
+                    tabs = await self.discover(url + "/edit")
                 if tabs is not None:
                     workbooks.append((url, tabs))
             except Exception as exc:
@@ -251,7 +299,7 @@ class Monitor:
         # Fetch outside the state lock: cached commands remain immediate during network outages.
         for sheet in sheets:
             try:
-                parsed = await self.fetch(sheet)
+                parsed = await batch.sheet(self.session, sheet) if batch else await self.fetch(sheet)
                 fetched.append((sheet["id"], parsed, time.time()))
                 structures.append((sheet["id"], parsed.rows, False))
             except Exception as exc:
