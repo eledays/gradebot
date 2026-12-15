@@ -1,6 +1,7 @@
 """Public database API. All stores share one transactional SQLite connection."""
 
 from .storage.birthdays import BirthdayStore
+from .storage.groups import GroupStore
 from .storage.mcp import McpStore
 from .storage.members import MemberStore
 from .storage.models import ConfiguredSheet as ConfiguredSheet
@@ -15,5 +16,5 @@ from .storage.notifications import NotificationStore
 from .storage.workbooks import WorkbookStore
 
 
-class Database(MemberStore, WorkbookStore, BirthdayStore, NotificationStore, McpStore):
+class Database(GroupStore, MemberStore, WorkbookStore, BirthdayStore, NotificationStore, McpStore):
     """Application database with all feature operations on one connection."""

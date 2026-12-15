@@ -13,6 +13,7 @@ class Connection:
 
     def __init__(self, path: str) -> None:
         """Open the database and apply schema migrations."""
+        self.path = path
         if path and path != ":memory:":
             Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             # SQLite inherits the main file's permissions for WAL and journal files.

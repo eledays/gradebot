@@ -25,6 +25,9 @@ def initialize_database(conn: sqlite3.Connection) -> None:
     conn.executescript("""
     PRAGMA foreign_keys=ON;
     PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS groups_registry(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, storage TEXT NOT NULL UNIQUE);
+    CREATE TABLE IF NOT EXISTS global_admins(id INTEGER PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS members(

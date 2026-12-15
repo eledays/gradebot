@@ -21,10 +21,10 @@ def main() -> None:
 def _main() -> None:
     """Parse configuration and start administrator setup or polling."""
     load_dotenv(Path.cwd() / ".env", override=False)
-    parser = argparse.ArgumentParser(description="Telegram grade bot for one university group")
+    parser = argparse.ArgumentParser(description="Telegram grade bot for university groups")
     parser.add_argument("--db", default=os.getenv("DATABASE_PATH", "instance/grades.sqlite3"))
     commands = parser.add_subparsers(dest="command", required=True)
-    admin = commands.add_parser("admin", help="Set the single administrator Telegram ID")
+    admin = commands.add_parser("admin", help="Grant global access (initially also group leader)")
     admin.add_argument("telegram_id", type=int)
     user = commands.add_parser("user", help="Manage an active user by local ID")
     user_commands = user.add_subparsers(dest="user_command", required=True)
@@ -52,10 +52,10 @@ def _main() -> None:
                 if args.command == "admin":
                     if not 0 < args.telegram_id < 2**63:
                         parser.error("Telegram ID must be positive")
-                    db.execute(
-                        "INSERT INTO settings VALUES('admin',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                        (str(args.telegram_id),),
-                    )
+                    if not db.directory_rows() and db.admin_id() is None:
+                        db.set_leader(args.telegram_id)
+                    db.bootstrap_groups()
+                    db.set_global(args.telegram_id, True)
                     audit("admin_configured")
                     print(f"Administrator: {args.telegram_id}. Open /start in Telegram to manage access and tables.")
                 elif args.command == "user":
@@ -86,7 +86,7 @@ def _main() -> None:
                     token = os.getenv("BOT_TOKEN")
                     if not token:
                         parser.error("Set BOT_TOKEN in the environment")
-                    if db.admin_id() is None:
+                    if not db.global_ids() and db.admin_id() is None:
                         parser.error("Assign an administrator first: gradebot admin TELEGRAM_ID")
                     proxy_url = os.getenv("PROXY_URL", "").strip() or None
                     from .network import ProxyConfigurationError, proxy_options

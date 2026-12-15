@@ -1,0 +1,62 @@
+"""Group directory and local role operations."""
+
+import sqlite3
+
+from .connection import Connection
+
+
+class GroupStore(Connection):
+    """Keep the directory and global grants in the original database only."""
+
+    def bootstrap_groups(self) -> None:
+        """Preserve the original group and grant its initial administrator both roles."""
+        with self.conn:
+            if self.conn.execute("SELECT 1 FROM groups_registry").fetchone():
+                return
+            owner = self.admin_id()
+            if owner is None:
+                raise ValueError("Missing initial administrator")
+            self.conn.execute("INSERT INTO groups_registry VALUES(1,'Группа 1','')")
+            self.conn.execute("INSERT INTO global_admins VALUES(?)", (owner,))
+
+    def global_ids(self) -> list[int]:
+        """List administrators independently of student membership."""
+        return [r[0] for r in self.all("SELECT id FROM global_admins ORDER BY id")]
+
+    def set_global(self, user: int, enabled: bool) -> bool:
+        """Protect the last global administrator."""
+        if enabled:
+            return bool(self.execute("INSERT OR IGNORE INTO global_admins VALUES(?)", (user,)).rowcount)
+        return bool(
+            self.execute(
+                "DELETE FROM global_admins WHERE id=? AND (SELECT COUNT(*) FROM global_admins)>1", (user,)
+            ).rowcount
+        )
+
+    def set_leader(self, user: int | None) -> None:
+        """Replace the sole group administrator and invalidate pending admin views."""
+        with self.conn:
+            self.conn.execute("DELETE FROM settings WHERE key='admin'")
+            if user:
+                self.conn.execute("INSERT INTO settings VALUES('admin',?)", (str(user),))
+                self.discard_join_draft(user)
+            self.conn.execute(
+                "DELETE FROM outbox WHERE kind IN ('structure','proposal') AND status='pending'"
+            )
+            self.conn.execute("DELETE FROM views WHERE admin=1")
+
+    def directory_rows(self) -> list[sqlite3.Row]:
+        """Read stable group identifiers and storage keys."""
+        return self.all("SELECT * FROM groups_registry ORDER BY id")
+
+    def add_group(self, name: str, key: str) -> int:
+        """Publish a fully initialized group."""
+        return self.execute("INSERT INTO groups_registry(name,storage) VALUES(?,?)", (name, key)).lastrowid
+
+    def rename_group(self, group: int, name: str) -> None:
+        """Change the public label without moving files."""
+        self.execute("UPDATE groups_registry SET name=? WHERE id=?", (name, group))
+
+    def unblock(self, user: int) -> bool:
+        """Allow registration through a new invitation."""
+        return bool(self.execute("DELETE FROM blocked_users WHERE id=?", (user,)).rowcount)

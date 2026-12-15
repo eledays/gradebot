@@ -508,3 +508,41 @@ class Monitor:
                 await self.scan(scheduled=True)
             except Exception as exc:
                 audit("monitor_failed", level=logging.ERROR, error=exc)
+
+
+class GroupMonitors:
+    """Schedule a common refresh while keeping delivery and manual refresh group-local."""
+
+    def __init__(self, first: Monitor) -> None:
+        """Reuse the Telegram and Google clients for every group."""
+        self.first = first
+        self.monitors = {first.db: first}
+
+    def get(self, db: Database) -> Monitor:
+        """Create each monitor once, including for groups added during polling."""
+        if db not in self.monitors:
+            self.monitors[db] = Monitor(db, self.first.session, self.first.bot, self.first.interval)
+        return self.monitors[db]
+
+    async def run(self, stores: dict[int, Database]) -> None:
+        """Keep one delivery worker per group and refresh due groups together."""
+        workers: set[Database] = set()
+        deadline = 0.0
+        async with asyncio.TaskGroup() as tasks:
+            while True:
+                batch = RefreshBatch()
+                due = time.monotonic() >= deadline
+                scans = []
+                for db in tuple(stores.values()):
+                    monitor = self.get(db)
+                    if db not in workers:
+                        tasks.create_task(monitor.run_delivery())
+                        workers.add(db)
+                    if due:
+                        scans.append(monitor.scan(scheduled=True, batch=batch))
+                # scan logs each failure. Other groups must still refresh.
+                if scans:
+                    await asyncio.gather(*scans, return_exceptions=True)
+                    deadline = time.monotonic() + self.first.interval
+
+                await asyncio.sleep(1)
