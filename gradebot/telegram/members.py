@@ -120,7 +120,8 @@ async def ask_revoke(ctx: BotContext, message: Message, state: FSMContext, local
     """Ask the administrator to confirm a member block."""
     member = ctx.db.member_by_local_id(local_id)
     if member is None or member["telegram_id"] == ctx.db.admin_id():
-        await message.answer(messages.render("replies.ask_revoke_1"))
+        key = "replies.ask_revoke_1" if member is None else "replies.revoke_leader"
+        await message.answer(messages.render(key))
         return
     token = secrets.token_hex(8)
     await state.update_data(member_id=member["telegram_id"], token=token)

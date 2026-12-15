@@ -29,7 +29,7 @@ async def text_message(message: Message, ctx: BotContext, state: FSMContext) -> 
     """Handle the text message interaction."""
     current = await state.get_state()
     key = STATE_PROMPTS.get(current)
-    text = messages.render(key) if key else ctx.help_text(message.from_user.id)
+    text = messages.render(key or "help.unknown")
     await message.answer(text, parse_mode="HTML")
 
 

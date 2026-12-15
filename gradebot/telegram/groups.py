@@ -11,6 +11,7 @@ from ..groups import Groups
 from ..messages import messages
 from ..monitor import GroupMonitors
 from ..sheets import valid_name
+from . import guide
 from .access import approve_name
 from .context import BotContext
 from .middleware import AccessMiddleware
@@ -46,21 +47,27 @@ def manage(groups: Groups, actor: int, text: str) -> list[str] | None:
                     count=len(db.member_rows()),
                 )
             )
-        return lines + [messages.render("groups.help")]
+        return lines
     try:
         match command, args:
             case "/newgroup", [_, *_]:
                 group = groups.save(" ".join(args))
-                return [messages.render("groups.created", group=group)]
+                return [
+                    messages.render("groups.created", name=groups.label(groups.stores[group]), group=group)
+                ]
             case "/groupname", [group, _, *_]:
                 groups.save(" ".join(args[1:]), number(group))
             case "/leader", [group, user]:
-                groups.assign(number(group), number(user))
+                group_id, telegram_id = number(group), number(user)
+                try:
+                    groups.assign(group_id, telegram_id)
+                except ValueError:
+                    return [messages.render("groups.conflict")]
             case "/unleader", [group]:
                 groups.assign(number(group), None)
             case "/global" | "/unglobal", [user]:
                 if not root.set_global(number(user), command == "/global"):
-                    raise ValueError
+                    return [messages.render("groups.role_error")]
             case "/users", [group]:
                 db = groups.stores[number(group)]
                 return [
@@ -68,7 +75,7 @@ def manage(groups: Groups, actor: int, text: str) -> list[str] | None:
                         "groups.user",
                         user=row["telegram_id"],
                         name=row["name"],
-                        username=row["username"] or "—",
+                        username=f"@{row['username']}" if row["username"] else "—",
                     )
                     for row in db.member_rows()
                 ] or [messages.render("replies.members_empty")]
@@ -88,13 +95,21 @@ def manage(groups: Groups, actor: int, text: str) -> list[str] | None:
                 if actor == target or not valid_name(name) or not db.change_name(target, name):
                     raise ValueError
             case _:
+                action = command.removeprefix("/")
+                if action in messages.templates()["group_examples"]:
+                    example = messages.render(f"group_examples.{action}")
+                    return [messages.render("groups.example", example=example)]
                 return None
-    except (ValueError, KeyError):
+    except ValueError:
+        if command == "/newgroup":
+            return [messages.render("groups.duplicate")]
+        return [messages.render("groups.invalid")]
+    except KeyError:
         return [messages.render("groups.invalid")]
     return [messages.render("groups.done")]
 
 
-async def respond(message: Message, lines: list[str]) -> None:
+async def respond(message: Message, lines: list[str], *, directory: bool = False) -> None:
     """Send bounded HTML pages without persisting global member lists in a group."""
     page = ""
     for line in lines:
@@ -103,7 +118,8 @@ async def respond(message: Message, lines: list[str]) -> None:
             page = ""
         page += line + "\n"
     if page:
-        await message.answer(page, parse_mode="HTML")
+        buttons = guide.links(("roles", "accounts")) if directory else None
+        await message.answer(page.rstrip(), parse_mode="HTML", reply_markup=buttons)
 
 
 class GroupDispatch:
@@ -131,7 +147,7 @@ class GroupDispatch:
             lines = manage(self.groups, user, text)
             if lines is not None:
                 await data["state"].clear()
-                await respond(event, lines)
+                await respond(event, lines, directory=command.partition("@")[0].lower() == "/groups")
                 return
         invitation = payload.strip() if private and command == "/start" else ""
         db = self.groups.resolve(user, invitation)
@@ -151,8 +167,18 @@ class GroupDispatch:
         global_admin = user in self.groups.root.global_ids()
         if global_admin and private and command in ("/help", "/start") and not db.authorized(user):
             if command == "/help" or not payload:
-                await respond(event, [messages.render("groups.help")])
+                await guide.show(event, self.context_for(db))
                 return
+        if (
+            global_admin
+            and isinstance(event, CallbackQuery)
+            and isinstance(event.message, Message)
+            and event.message.chat.type == "private"
+            and (event.data or "").startswith("guide:")
+            and not db.authorized(user)
+        ):
+            await guide.navigate(event, self.context_for(db))
+            return
         if (
             global_admin
             and isinstance(event, CallbackQuery)

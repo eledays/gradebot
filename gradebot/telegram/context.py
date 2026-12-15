@@ -69,19 +69,17 @@ class BotContext:
         name = self.db.user_name(user_id)
         timestamp = self.db.latest_cache_timestamp()
         text = help_message(
-            self.monitor.interval,
+            self.monitor.interval if self.monitor else 60,
             self.contact_username,
-            admin=user_id == self.db.admin_id(),
             name=name,
             fetched_at=timestamp,
-            mcp_enabled=self.mcp_oauth is not None,
         )
 
         if self.groups:
-            if user_id in self.groups.root.global_ids():
-                text += "\n\n" + messages.render("groups.hint")
             name = self.groups.label(self.db)
             leader = self.db.admin_id()
+            if leader == user_id:
+                return text + "\n\n" + messages.render("groups.leader", name=name)
             contact = (
                 messages.render("groups.contact", name=name, leader=leader)
                 if leader

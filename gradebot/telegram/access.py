@@ -124,11 +124,6 @@ async def join_name(message: Message, ctx: BotContext, state: FSMContext) -> Non
         await send_view(message, ctx.db, safe_lines(summary))
 
 
-async def help_command(message: Message, ctx: BotContext) -> None:
-    """Handle the help command interaction."""
-    await message.answer(ctx.help_text(message.from_user.id), parse_mode="HTML")
-
-
 async def cancel(message: Message, ctx: BotContext, state: FSMContext) -> None:
     """Handle the cancel interaction."""
     await state.clear()

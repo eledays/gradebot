@@ -16,6 +16,7 @@ from . import (
     configuration,
     fallback,
     grades,
+    guide,
     members,
     overview,
     preferences,
@@ -45,7 +46,8 @@ def create_router(
     router.callback_query.outer_middleware(guard)
     if mcp_oauth is not None:
         register_mcp_handlers(router, mcp_oauth)
-    menu_labels = {button.text for row in menu(True).keyboard for button in row}
+    menu_labels = {button.text for section in ("main", "students", "sheets")
+                   for row in menu(True, section).keyboard for button in row}
 
     async def inject_context(handler: Callable[..., Awaitable[Any]], event: Any, data: dict[str, Any]) -> Any:
         """Provide the same application services to filters and handlers."""
@@ -55,6 +57,12 @@ def create_router(
     router.message.outer_middleware(inject_context)
     router.callback_query.outer_middleware(inject_context)
 
+    router.message.register(guide.show, Command("help"))
+    router.message.register(guide.show, F.text == messages.render("menu.help"))
+    router.callback_query.register(guide.navigate, F.data.startswith("guide:"))
+    router.message.register(guide.switch_menu, F.text.in_({
+        messages.render("menu.staff_students"), messages.render("menu.staff_sheets"), messages.render("menu.main")
+    }))
     router.message.register(
         preferences.upcoming_birthdays, F.text == messages.render("birthdays.upcoming_button")
     )
@@ -89,8 +97,6 @@ def create_router(
     router.message.register(access.start, CommandStart())
     router.message.register(access.admin_name, Dialog.admin_name, F.text, ~F.text.startswith("/"))
     router.message.register(access.join_name, access.has_join_draft, F.text, ~F.text.startswith("/"))
-    router.message.register(access.help_command, Command("help"))
-    router.message.register(access.help_command, F.text == messages.render("menu.help"))
     router.message.register(access.cancel, Command("cancel"))
     router.message.register(access.name_command, Command("name"))
     router.message.register(access.requested_name, Dialog.requested_name, F.text, ~F.text.startswith("/"))

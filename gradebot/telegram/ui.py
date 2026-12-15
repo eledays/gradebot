@@ -1,4 +1,6 @@
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from aiogram.types import (
     InlineKeyboardButton,
@@ -8,7 +10,7 @@ from aiogram.types import (
 )
 
 from ..messages import messages
-from ..monitor import GradeReport, cache_caption
+from ..monitor import GradeReport
 
 
 def given_name(full_name: str) -> str:
@@ -21,10 +23,8 @@ def help_message(
     interval: int,
     contact_username: str,
     *,
-    admin: bool = False,
     name: str | None = None,
     fetched_at: float | None = None,
-    mcp_enabled: bool = False,
 ) -> str:
     """Render the user help page from editable HTML templates."""
     if interval % 3600 == 0:
@@ -38,23 +38,20 @@ def help_message(
         if name
         else messages.render("help.greeting_anonymous")
     )
-    parts = [greeting, messages.render("help.body", period=period)]
-    if mcp_enabled:
-        parts.append(messages.render("mcp.help"))
-    if admin:
-        parts.append(messages.render("help.admin"))
+    if fetched_at is None:
+        status = messages.render("help.empty")
+    else:
+        date = datetime.fromtimestamp(fetched_at, ZoneInfo("Europe/Moscow")).strftime("%d.%m %H:%M")
+        key = "help.stale" if time.time() - fetched_at > interval * 2 else "help.fresh"
+        status = messages.render(key, date=date)
+    parts = [
+        greeting,
+        messages.render("help.body"),
+        messages.render("help.period", period=period) + "\n" + status,
+    ]
     contact = contact_username.strip().lstrip("@")
     if contact:
         parts.append(messages.render("help.contact", username=contact))
-    parts.append(
-        cache_caption(
-            {
-                "fetched_at": fetched_at,
-                "stale": fetched_at is None or time.time() - fetched_at > interval * 2,
-            },
-            label="Последнее обновление кэша",
-        )
-    )
     return "\n\n".join(parts)
 
 
@@ -92,25 +89,26 @@ def confirmation(action: str, token: str, label: str) -> InlineKeyboardMarkup:
     )
 
 
-def menu(admin: bool = False) -> ReplyKeyboardMarkup:
-    """Build the role-specific reply keyboard."""
+def menu(admin: bool = False, section: str = "main") -> ReplyKeyboardMarkup:
+    """Keep the main keyboard to four rows, with a way back from each submenu."""
+    if admin and section == "students":
+        keys = [("members", "invite"), ("birthdays", "revoke"), ("main",)]
+    elif admin and section == "sheets":
+        keys = [
+            ("add", "add_tab"),
+            ("pending", "refresh"),
+            ("columns",),
+            ("remove", "remove_table"),
+            ("main",),
+        ]
+    else:
+        keys = [("grades", "tables"), ("settings", "help"), ("suggest", "upcoming")]
+        if admin:
+            keys.append(("staff_students", "staff_sheets"))
     rows = [
-        [messages.render("menu.grades"), messages.render("menu.tables")],
-        [messages.render("menu.settings"), messages.render("menu.help")],
-        [messages.render("menu.suggest"), messages.render("birthdays.upcoming_button")],
+        [messages.render("birthdays.upcoming_button" if key == "upcoming" else f"menu.{key}") for key in row]
+        for row in keys
     ]
-    if admin:
-        rows.extend(
-            [
-                [messages.render("menu.members"), messages.render("menu.invite")],
-                [messages.render("menu.add"), messages.render("menu.add_tab")],
-                [messages.render("menu.birthdays")],
-                [messages.render("menu.pending")],
-                [messages.render("menu.refresh"), messages.render("menu.columns")],
-                [messages.render("menu.remove"), messages.render("menu.remove_table")],
-                [messages.render("menu.revoke")],
-            ]
-        )
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text=text) for text in row] for row in rows],
         resize_keyboard=True,

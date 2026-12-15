@@ -9,7 +9,7 @@ from aiogram.types import (
 )
 
 from ..messages import messages
-from ..presentation import bold, safe_lines, send_view, table_link, view_markup
+from ..presentation import safe_lines, send_view, table_link, view_markup
 from .context import BotContext
 
 
@@ -25,19 +25,19 @@ async def refresh(message: Message, ctx: BotContext) -> None:
         await message.answer(messages.render("replies.refresh_3"))
         return
     lines = [
-        bold("Обновление кэша завершено"),
+        messages.render("replies.refresh_done"),
         messages.render("replies.refresh_count", count=result["updated"]),
     ]
     if result["failed"]:
-        lines.extend(["", "Не удалось обновить:"])
+        lines.extend(["", messages.render("replies.refresh_failed")])
         for title in result["failed"]:
             lines.extend(safe_lines(f"- {title}"))
     if result.get("structure_notifications"):
-        lines.append(f"Уведомлений админу о структуре: {result['structure_notifications']}")
+        lines.append(messages.render("replies.refresh_structure", count=result["structure_notifications"]))
     if result["notifications"]:
-        lines.append(f"Уведомлений об изменениях: {result['notifications']}")
-    elif not result.get("structure_notifications"):
-        lines.append("Новых изменений нет")
+        lines.append(messages.render("replies.refresh_notifications", count=result["notifications"]))
+    elif not result.get("structure_notifications") and not result["failed"]:
+        lines.append(messages.render("replies.refresh_unchanged"))
     await send_view(message, ctx.db, lines)
 
 
@@ -47,7 +47,7 @@ async def pending(message: Message, ctx: BotContext) -> None:
         await message.answer(messages.render("replies.pending_1"))
         return
     rows = ctx.db.sheets_by_status("pending")
-    lines, actions = [bold("Предложения таблиц"), ""], {}
+    lines, actions = [messages.render("replies.pending_title"), ""], {}
     for row in rows:
         anchor = f"#{row['id']}:"
         lines.extend(
@@ -61,7 +61,7 @@ async def pending(message: Message, ctx: BotContext) -> None:
             (f"Настроить #{row['id']}", f"configure:{row['id']}"),
             (f"Отклонить #{row['id']}", f"reject:{row['id']}"),
         ]
-    await send_view(message, ctx.db, lines if rows else ["Нет предложений"], admin=True, actions=actions)
+    await send_view(message, ctx.db, lines if rows else [messages.render("replies.pending_empty")], admin=True, actions=actions)
 
 
 async def page(callback: CallbackQuery, ctx: BotContext) -> None:

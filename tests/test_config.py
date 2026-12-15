@@ -9,12 +9,10 @@ from gradebot.db import Database
 @pytest.mark.parametrize("interval,label", [(30, "30 сек"), (60, "1 мин"), (90, "90 сек"), (3600, "1 ч")])
 def test_help_displays_actual_interval_and_contact(interval, label):
     text = help_message(interval, "@group_admin")
-    assert "<b>Описание</b>" in text
-    assert "<b>Управление</b>" in text
-    assert f"каждые {label}" in text
-    assert "Для связи: @group_admin" in text
-    assert text.startswith("Рад тебя видеть\n")
-    assert text.endswith("<i>Кэш ещё не загружен</i>")
+    assert "/grades" in text and "/settings" in text
+    assert f"Интервал обновления — {label}" in text
+    assert text.startswith("<b>Помощь</b>\n")
+    assert text.endswith("Для связи — @group_admin")
     assert "<b>Админ</b>" not in text and "/add" not in text
     assert "/start" not in text
 
@@ -22,14 +20,13 @@ def test_help_displays_actual_interval_and_contact(interval, label):
 def test_greetings_use_given_name_and_escape_html():
     assert given_name("Иванов Иван Иванович") == "Иван"
     assert given_name("Петров Петр") == "Петр"
-    assert help_message(60, "", name="Иванов Иван Иванович").startswith("Рад тебя видеть, Иван\n\n")
-    assert help_message(60, "", name="Иванов <Иван>").startswith("Рад тебя видеть, &lt;Иван&gt;\n\n")
+    assert help_message(60, "", name="Иванов Иван Иванович").startswith("<b>Иван, с чего начнём?</b>\n\n")
+    assert help_message(60, "", name="Иванов <Иван>").startswith("<b>&lt;Иван&gt;, с чего начнём?</b>\n\n")
 
 
-def test_help_admin_block_and_optional_contact():
-    text = help_message(60, "", admin=True)
-    assert "<b>Админ</b>" in text
-    assert all(command in text for command in ["/add", "/pending", "/remove"])
+def test_help_optional_contact():
+    text = help_message(60, "")
+    assert "Оценки ещё не загружены" in text
     assert "Для связи" not in text
     assert "@&lt;invalid&gt;" in help_message(60, "<invalid>")
 

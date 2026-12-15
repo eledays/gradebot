@@ -541,3 +541,45 @@ async def test_group_roles_invites_and_help(app) -> None:
     await app.send("/unglobal 103")
     await app.send("/unleader 2", 103)
     assert other.admin_id() == 102
+
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_guide_navigation_and_live_roles(app) -> None:
+    """Check the combined, student and global-only guides and stale topic buttons."""
+    await app.send("/help")
+    home = app.bot.session.await_args.args[1]
+    assert len(home.text.splitlines()) <= 14
+    assert "/add" not in home.text and "/leader" not in home.text
+    assert {b.callback_data for row in home.reply_markup.inline_keyboard for b in row} == {
+        "guide:profile", "guide:students", "guide:sheets", "guide:flow"
+    }
+    await app.click("guide:students")
+    assert "/invite" in app.replies()[-1] and "/remove" not in app.replies()[-1]
+    await app.click("guide:home")
+    assert app.replies()[-1] == home.text
+    await app.send("/global 501")
+    await app.send("/help", 501)
+    assert "/groups" in app.replies()[-1] and "/grades" not in app.replies()[-1]
+    await app.click("guide:roles", 501)
+    assert "/leader" in app.replies()[-1] and "/edituser" not in app.replies()[-1]
+    await app.send("/groups", 501)
+    assert "/dropuser" not in app.replies()[-1]
+    await app.send("/leader", 501)
+    assert "/leader" in app.replies()[-1] and "/unleader" not in app.replies()[-1]
+    app.db.register(502, "Alpha Beta")
+    await app.send("/leader 1 502", 501)
+    await app.send("Студенты", 502)
+    assert "Создать ссылку" in {
+        b.text for row in app.bot.session.await_args.args[1].reply_markup.keyboard for b in row
+    }
+    await app.send("Главное меню", 502)
+    assert len(app.bot.session.await_args.args[1].reply_markup.keyboard) == 4
+    await app.send("/unleader 1", 501)
+    await app.click("guide:sheets", 502)
+    assert app.bot.session.await_args.args[1].show_alert
+    await app.send("/name", 502)
+    state = await app.state(502)
+    await app.send("/help", 502)
+    await app.click("guide:profile", 502)
+    assert "/name" in app.replies()[-1] and "/mcp" not in app.replies()[-1]
+    assert state and await app.state(502) == state

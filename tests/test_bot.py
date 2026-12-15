@@ -225,7 +225,7 @@ async def test_suggest_saves_pending_and_notifies_admin(dialog_bot, monkeypatch)
     await h.send("https://docs.google.com/spreadsheets/d/id/edit")
     await h.send("Матан")
     assert h.db.all("SELECT status FROM sheets")[0]["status"] == "pending"
-    assert any("Отправил таблицу админу" in reply for reply in h.replies())
+    assert any("Отправил таблицу старосте" in reply for reply in h.replies())
     assert h.bot.session.await_args_list[-1].args[1].chat_id == 999
 
 
@@ -299,6 +299,8 @@ async def test_cancel_and_help_do_not_expose_admin_commands(dialog_bot):
     await h.send("Иванов Иван")
     assert not h.db.all("SELECT * FROM users")
     await h.send("/help", 999)
+    assert "/add" not in h.replies()[-1]
+    await h.callback("guide:sheets")
     assert "/add" in h.replies()[-1] and "/pending" in h.replies()[-1]
 
 
@@ -794,10 +796,11 @@ async def test_help_handler_uses_configured_contact_and_interval(dialog_bot):
         await dispatcher.feed_update(h.bot, Update(update_id=1, message=message))
         method = h.bot.session.await_args.args[1]
         assert method.parse_mode == "HTML"
-        assert "каждые 2 мин" in method.text
-        assert "Для связи: @group_admin" in method.text
-        assert method.text.endswith("<i>Кэш ещё не загружен</i>")
-        assert ("<b>Админ</b>" in method.text) == (user_id == 999)
+        assert "Интервал обновления — 2 мин" in method.text
+        assert method.text.endswith("Для связи — @group_admin")
+        topics = {b.callback_data for row in method.reply_markup.inline_keyboard for b in row}
+        assert ("guide:students" in topics) == (user_id == 999)
+        assert ("guide:sheets" in topics) == (user_id == 999)
 
 
 @pytest.mark.parametrize("command,user_id", [("/add", 999), ("/suggest", 123)])
@@ -851,8 +854,8 @@ async def test_start_registers_admin_as_user_before_opening_menu(dialog_bot):
         if getattr(call.args[1], "reply_markup", None) is not None
     )
     labels = [button.text for row in method.reply_markup.keyboard for button in row]
-    assert "Создать ссылку" in labels
-    assert "Добавить таблицу" in labels
+    assert "Студенты" in labels and "Управление таблицами" in labels
+    assert len(method.reply_markup.keyboard) <= 4
     assert "Мои оценки" in labels
     previous_replies = len(h.replies())
     await h.send("/start", 999)
@@ -895,11 +898,11 @@ async def test_help_greets_saved_name_and_shows_latest_approved_cache(dialog_bot
             )
     await h.send("/help")
     text = h.replies()[-1]
-    assert text.startswith("Рад тебя видеть, Иван\n\n")
-    assert text.endswith("<i>Кэш устарел. Последнее обновление кэша: 15.11.2023 02:13:20 МСК</i>")
+    assert text.startswith("<b>Иван, с чего начнём?</b>\n\n")
+    assert text.endswith("Данные могли устареть. Последняя проверка — 15.11 02:13 МСК.")
     h.db.register(123, "Петров Петр")
     await h.send("/help")
-    assert h.replies()[-1].startswith("Рад тебя видеть, Петр\n\n")
+    assert h.replies()[-1].startswith("<b>Петр, с чего начнём?</b>\n\n")
 
 
 async def test_refresh_is_admin_only_and_reports_failures(dialog_bot):
@@ -915,6 +918,7 @@ async def test_refresh_is_admin_only_and_reports_failures(dialog_bot):
     assert "- История" in h.replies()[-1]
     assert "Уведомлений об изменениях: 1" in h.replies()[-1]
     await h.send("/help", 999)
+    await h.callback("guide:sheets")
     assert "/refresh" in h.replies()[-1]
 
 
@@ -922,13 +926,13 @@ async def test_refresh_acknowledges_before_network_work(dialog_bot):
     h = dialog_bot
 
     async def scan():
-        assert h.replies()[-1] == "Секундочку"
+        assert h.replies()[-1] == "Обновляю листы группы…"
         return {"updated": 1, "failed": [], "notifications": 0}
 
     h.monitor.scan = AsyncMock(side_effect=scan)
     await h.send("/refresh", 999)
-    assert h.replies()[0] == "Секундочку"
-    assert "Обновление кэша завершено" in h.replies()[-1]
+    assert h.replies()[0] == "Обновляю листы группы…"
+    assert "Проверка листов завершена" in h.replies()[-1]
 
 
 async def test_table_link_acknowledges_before_fetch_and_error(dialog_bot, monkeypatch):
@@ -1053,7 +1057,7 @@ async def test_columns_are_admin_only_and_require_cached_approved_sheet(dialog_b
     await h.send("/columns", 123)
     assert h.replies()[-1] == "Эта команда недоступна"
     await h.callback("pick_columns:1", 123)
-    assert h.replies()[-1] == "Только для админа"
+    assert h.replies()[-1] == "Доступно только старосте"
     await h.callback("pick_columns:1")
     assert "Кэш ещё не загружен" in h.replies()[-1]
     assert not (await setup_data(h)).get("column_token")
@@ -1062,7 +1066,7 @@ async def test_columns_are_admin_only_and_require_cached_approved_sheet(dialog_b
     await h.callback("pick_columns:1")
     token = (await setup_data(h))["column_token"]
     await h.callback(f"colpick:{token}:2", 123)
-    assert h.replies()[-1] == "Только для админа"
+    assert h.replies()[-1] == "Доступно только старосте"
     await h.callback(f"colpick:{token}:2")
     assert "хотя бы один" in h.replies()[-1]
     assert (await setup_data(h))["column_selected"] == [2]
