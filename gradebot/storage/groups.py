@@ -60,6 +60,17 @@ class GroupStore(Connection):
             )
             self.conn.execute("DELETE FROM views WHERE admin=1")
 
+    def health(self, now: float, interval: int) -> sqlite3.Row:
+        """Report operational counts only, without identities, links or sheet contents."""
+        return self.all(
+            "SELECT COUNT(*) AS sheets, MAX(c.fetched_at) AS latest, "
+            "COUNT(*) FILTER (WHERE c.fetched_at IS NULL OR c.fetched_at<?) AS stale, "
+            "(SELECT COUNT(*) FROM outbox WHERE status='pending') AS pending, "
+            "(SELECT COUNT(*) FROM outbox WHERE status IN ('failed','blocked') AND created_at>=?) AS failed "
+            "FROM sheets s LEFT JOIN sheet_cache c ON s.id=c.sheet_id WHERE s.status='approved'",
+            (now - interval * 2, now - 86400),
+        )[0]
+
     def directory_rows(self) -> list[sqlite3.Row]:
         """Read stable group identifiers and storage keys."""
         return self.all("SELECT * FROM groups_registry ORDER BY id")

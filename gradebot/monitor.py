@@ -124,10 +124,10 @@ T = TypeVar("T")
 class RefreshBatch:
     """Share downloads across scheduled scans, never their snapshots or notifications."""
 
-    def __init__(self) -> None:
+    def __init__(self, limit: asyncio.Semaphore | None = None) -> None:
         """Keep even failed requests until this refresh finishes."""
         self.tasks: dict[tuple, asyncio.Task[Any]] = {}
-        self.limit = asyncio.Semaphore(4)
+        self.limit = limit or asyncio.Semaphore(4)
         self.indexes: dict[int, IndexedSheetLookup] = {}
 
     def lookup(self, sheet: Sheet) -> IndexedSheetLookup:
@@ -170,6 +170,29 @@ class RefreshBatch:
         )
 
 
+class DeliveryPacer:
+    """Share notification capacity and Telegram backoff across this bot's groups."""
+
+    def __init__(self, deadline: float) -> None:
+        """Reserve headroom for interactive commands by spacing background sends."""
+        self.paused_until = deadline
+        self.next_slot = 0.0
+        self.lock = asyncio.Lock()
+
+    async def acquire(self) -> bool:
+        """Wait before reading sensitive payloads, then recheck any newly reported backoff."""
+        async with self.lock:
+            if time.time() < self.paused_until:
+                return False
+            delay = self.next_slot - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            if time.time() < self.paused_until:
+                return False
+            self.next_slot = time.monotonic() + 0.05
+            return True
+
+
 class Monitor:
     def __init__(self, db: Database, session: aiohttp.ClientSession | None,
                  bot: Bot, interval: int = 60) -> None:
@@ -178,6 +201,8 @@ class Monitor:
         self.interval = interval
         self.lock = asyncio.Lock()
         self.delivery_lock = asyncio.Lock()
+        self._drain_lock = asyncio.Lock()
+        self.pacer: DeliveryPacer | None = None
         self.scan_lock = asyncio.Lock()
         self.schedule_changed = asyncio.Event()
         self.next_refresh = 0.0
@@ -284,7 +309,8 @@ class Monitor:
                 audit("refresh_failed", level=logging.ERROR, error=exc)
                 raise
             finally:
-                self.next_refresh = time.monotonic() + self.interval
+                # Start-to-start cadence keeps fast groups aligned even if another group is slow.
+                self.next_refresh = (started if batch else time.monotonic()) + self.interval
                 self.schedule_changed.set()
 
     async def _scan(self, batch: RefreshBatch | None = None) -> ScanResult:
@@ -414,16 +440,28 @@ class Monitor:
                         lines.extend(section)
                     self.db.queue(user["telegram_id"], lines, grade_sections=grade_sections)
                     notifications += 1
-        await self.deliver()
+        # In multi-group mode dedicated workers drain the outbox. A burst of notifications
+        # must not keep the shared CSV batch alive or hold the refresh lock.
+        if self.pacer is None:
+            await self.deliver()
         return {"updated": len(fetched), "failed": failed, "notifications": notifications,
                 "structure_notifications": structure_notifications}
 
     async def deliver(self) -> None:
         """Send pending notifications with retry and failure handling."""
-        async with self.delivery_lock:
-            if time.time() < self.delivery_after:
+        if self._drain_lock.locked() or time.time() < self.delivery_after:
+            return
+        async with self._drain_lock:
+            await self._drain()
+
+    async def _drain(self) -> None:
+        """Reserve each delivery slot once without locking removals for the entire batch."""
+        for notification_id in self.db.due_notification_ids(time.time()):
+            if self.pacer and not await self.pacer.acquire():
                 return
-            for notification_id in self.db.due_notification_ids(time.time()):
+            async with self.delivery_lock:
+                if time.time() < self.delivery_after or (self.pacer and time.time() < self.pacer.paused_until):
+                    return
                 # An earlier send yielded to handlers that can prune or reschedule this item.
                 item = self.db.due_notification(notification_id, time.time())
                 if item is None:
@@ -460,6 +498,8 @@ class Monitor:
                 except TelegramRetryAfter as exc:
                     audit("delivery_throttled", level=logging.WARNING, retry_after=exc.retry_after)
                     self.delivery_after = time.time() + exc.retry_after
+                    if self.pacer:
+                        self.pacer.paused_until = max(self.pacer.paused_until, self.delivery_after)
                     self.db.execute(
                         "INSERT INTO settings VALUES('delivery_after',?) ON CONFLICT(key) "
                         "DO UPDATE SET value=excluded.value",
@@ -525,33 +565,47 @@ class GroupMonitors:
         """Reuse the Telegram and Google clients for every group."""
         self.first = first
         self.monitors = {first.db: first}
+        self.pacer = DeliveryPacer(first.delivery_after)
+        first.pacer = self.pacer
+        self.download_limit = asyncio.Semaphore(4)
+        self.active: set[Database] = set()
 
     def get(self, db: Database) -> Monitor:
         """Create each monitor once, including for groups added during polling."""
         if db not in self.monitors:
             self.monitors[db] = Monitor(db, self.first.session, self.first.bot, self.first.interval)
+            self.monitors[db].pacer = self.pacer
+            self.pacer.paused_until = max(self.pacer.paused_until, self.monitors[db].delivery_after)
         return self.monitors[db]
 
+    async def _refresh(self, monitor: Monitor, batch: RefreshBatch) -> None:
+        """A failed group scan is logged by Monitor and cannot stop other workers."""
+        try:
+            await monitor.scan(scheduled=True, batch=batch)
+        except Exception:
+            # Monitor.scan already recorded the failure with the sanitized audit logger.
+            pass
+        finally:
+            self.active.discard(monitor.db)
+
+    def schedule(self, tasks: asyncio.TaskGroup) -> None:
+        """Share a batch among due groups without waiting for other groups to finish."""
+        now = time.monotonic()
+        batch = RefreshBatch(self.download_limit)
+        for db, monitor in self.monitors.items():
+            if db in self.active or monitor.scan_lock.locked() or monitor.next_refresh > now:
+                continue
+            self.active.add(db)
+            tasks.create_task(self._refresh(monitor, batch))
+
     async def run(self, stores: dict[int, Database]) -> None:
-        """Keep one delivery worker per group and refresh due groups together."""
+        """Start new delivery workers promptly, even during prolonged Google requests."""
         workers: set[Database] = set()
-        deadline = 0.0
         async with asyncio.TaskGroup() as tasks:
             while True:
-                due = time.monotonic() >= deadline
-                batch = RefreshBatch() if due else None
-                scans = []
                 for db in tuple(stores.values()):
-                    monitor = self.get(db)
                     if db not in workers:
-                        tasks.create_task(monitor.run_delivery())
+                        tasks.create_task(self.get(db).run_delivery())
                         workers.add(db)
-                    if due:
-                        scans.append(monitor.scan(scheduled=True, batch=batch))
-                # scan logs each failure. Other groups must still refresh.
-                if scans:
-                    await asyncio.gather(*scans, return_exceptions=True)
-                    deadline = time.monotonic() + self.first.interval
-                    del batch
-
+                self.schedule(tasks)
                 await asyncio.sleep(1)

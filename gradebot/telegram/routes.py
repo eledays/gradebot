@@ -32,8 +32,13 @@ from .ui import menu
 
 
 def create_router(
-    db: Database, monitor: Monitor | None, contact_username: str = "", *, mcp_oauth: McpOAuth | None = None,
-    groups: Groups | None = None, monitors: GroupMonitors | None = None
+    db: Database,
+    monitor: Monitor | None,
+    contact_username: str = "",
+    *,
+    mcp_oauth: McpOAuth | None = None,
+    groups: Groups | None = None,
+    monitors: GroupMonitors | None = None,
 ) -> Router:
     """Register Telegram handlers for access, grades, and administration."""
     router = Router()
@@ -46,8 +51,12 @@ def create_router(
     router.callback_query.outer_middleware(guard)
     if mcp_oauth is not None:
         register_mcp_handlers(router, mcp_oauth)
-    menu_labels = {button.text for section in ("main", "students", "sheets")
-                   for row in menu(True, section).keyboard for button in row}
+    menu_labels = {
+        button.text
+        for section in ("main", "students", "sheets")
+        for row in menu(True, section).keyboard
+        for button in row
+    }
 
     async def inject_context(handler: Callable[..., Awaitable[Any]], event: Any, data: dict[str, Any]) -> Any:
         """Provide the same application services to filters and handlers."""
@@ -60,9 +69,16 @@ def create_router(
     router.message.register(guide.show, Command("help"))
     router.message.register(guide.show, F.text == messages.render("menu.help"))
     router.callback_query.register(guide.navigate, F.data.startswith("guide:"))
-    router.message.register(guide.switch_menu, F.text.in_({
-        messages.render("menu.staff_students"), messages.render("menu.staff_sheets"), messages.render("menu.main")
-    }))
+    router.message.register(
+        guide.switch_menu,
+        F.text.in_(
+            {
+                messages.render("menu.staff_students"),
+                messages.render("menu.staff_sheets"),
+                messages.render("menu.main"),
+            }
+        ),
+    )
     router.message.register(
         preferences.upcoming_birthdays, F.text == messages.render("birthdays.upcoming_button")
     )
@@ -95,13 +111,25 @@ def create_router(
         preferences.change_setting, F.data.in_({"settings:grades", "settings:public", "settings:greeting"})
     )
     router.message.register(access.start, CommandStart())
-    router.message.register(access.admin_name, Dialog.admin_name, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels))
-    router.message.register(access.join_name, access.has_join_draft, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels))
+    router.message.register(
+        access.admin_name, Dialog.admin_name, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels)
+    )
+    router.message.register(
+        access.join_name, access.has_join_draft, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels)
+    )
     router.message.register(access.cancel, Command("cancel"))
     router.message.register(access.name_command, Command("name"))
     router.message.register(access.name_requests, Command("requests"))
-    router.message.register(access.requested_name, Dialog.requested_name, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels))
-    router.callback_query.register(access.approve_name, F.data.regexp("^name_(approve|reject):[0-9]+(:[a-f0-9]{24})?$"))
+    router.message.register(
+        access.requested_name,
+        Dialog.requested_name,
+        F.text,
+        ~F.text.startswith("/"),
+        ~F.text.in_(menu_labels),
+    )
+    router.callback_query.register(
+        access.approve_name, F.data.regexp("^name_(approve|reject):[0-9]+(:[a-f0-9]{24})?$")
+    )
     router.message.register(grades.grades, Command("grades"))
     router.message.register(grades.grades, F.text == messages.render("menu.grades"))
     router.message.register(grades.subject_command, Command("subject"))
@@ -143,12 +171,18 @@ def create_router(
     router.message.register(removal.remove_table, F.text == messages.render("menu.remove_table"))
     router.message.register(members.members, Command("members"))
     router.message.register(members.members, F.text == messages.render("menu.members"))
+    router.message.register(members.invites, Command("invites"))
+    router.callback_query.register(
+        members.revoke_invite, F.data.regexp("^link_(ask|yes|no):[a-f0-9]{16}:(?:[a-f0-9]{16})?$")
+    )
     router.message.register(members.invite, Command("invite"))
     router.message.register(members.invite, F.text == messages.render("menu.invite"))
     router.message.register(members.rename_member, Command("rename"))
     router.message.register(members.revoke, Command("revoke"))
     router.message.register(members.revoke, F.text == messages.render("menu.revoke"))
-    router.message.register(members.revoke_id, Dialog.revoke, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels))
+    router.message.register(
+        members.revoke_id, Dialog.revoke, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels)
+    )
     router.callback_query.register(
         removal.confirm, F.data.regexp("^(remove|remove_table|revoke|dismiss):[a-f0-9]{16}$")
     )
@@ -180,9 +214,15 @@ def create_router(
     )
     router.callback_query.register(workbooks.save_workbook, F.data.regexp("^worksave:[a-f0-9]{16}$"))
     router.callback_query.register(workbooks.configure_proposal, F.data.regexp("^configure:\\d+$"))
-    router.message.register(workbooks.save_title, Dialog.title, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels))
-    router.message.register(workbooks.save_link, Dialog.link, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels))
-    router.message.register(removal.remove_id, Dialog.remove, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels))
+    router.message.register(
+        workbooks.save_title, Dialog.title, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels)
+    )
+    router.message.register(
+        workbooks.save_link, Dialog.link, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels)
+    )
+    router.message.register(
+        removal.remove_id, Dialog.remove, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels)
+    )
     router.message.register(
         removal.remove_table_id,
         Dialog.remove_table_id,

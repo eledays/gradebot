@@ -798,3 +798,39 @@ async def test_role_confirmation_cancel_and_expiry(app: object, monkeypatch: pyt
     await app.send("/cancel", 120)
     await app.click(button, 120)
     assert app.db.admin_id() == 322
+
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_revoke_link_interrupts_only_its_unfinished_joins(app: object) -> None:
+    """A link is invalidated only after its current leader confirms revocation."""
+    db = app.db
+    token = db.create_invitation()
+    await app.send("/start " + token, 120)
+    await app.send("/invites")
+    invite_list = app.last_message_to(999)
+    ask = invite_list.reply_markup.inline_keyboard[0][0].callback_data
+    assert token not in ask and token not in invite_list.text
+    await app.click(ask)
+    confirm = app.last_message_to(999).reply_markup.inline_keyboard[0][0].callback_data
+    assert db.invitation_valid(token)
+    other = db.create_invitation()
+    await app.click(confirm)
+    assert not db.has_join_draft(120) and not db.invitation_valid(token)
+    assert db.invitation_valid(other)
+    await app.click(confirm)
+    assert db.invitation_valid(other)
+
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_group_status_and_search(app: object) -> None:
+    """The global directory exposes only operational metrics and rechecks access on page turns."""
+    app.groups.save("БПИ261")
+    app.db.register(124, "Alpha Beta")
+    app.db.queue(124, ["Private"])
+    await app.send("/groups бпи")
+    assert "БПИ261" in app.replies()[-1] and "Группа 1" not in app.replies()[-1]
+    await app.send("/status")
+    assert "В очереди 1" in app.replies()[-1] and "Private" not in app.replies()[-1]
+    assert "Alpha Beta" not in app.replies()[-1]
+    await app.click("directory:status:0", 124)
+    assert app.bot.session.await_args.args[1].show_alert

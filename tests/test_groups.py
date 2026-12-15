@@ -101,3 +101,93 @@ async def test_scheduled_groups_share_source_only(monkeypatch: pytest.MonkeyPatc
     for uid, db in enumerate(stores, 1):
         assert [row[0] for row in db.all("SELECT user_id FROM outbox")] == [uid]
         db.close()
+
+
+async def test_slow_group_does_not_delay_next_refresh() -> None:
+    """Allow a second refresh of a fast store while another group's scan is still waiting."""
+    from gradebot.db import Database
+    from gradebot.monitor import GroupMonitors, Monitor
+
+    first, second = Database(":memory:"), Database(":memory:")
+    slow = Monitor(first, None, AsyncMock())
+    pool = GroupMonitors(slow)
+    fast = pool.get(second)
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed(**kwargs: object) -> None:
+        """Simulate a slow Google workbook."""
+        waiting.set()
+        await release.wait()
+
+    slow.scan = AsyncMock(side_effect=delayed)
+    fast.scan = AsyncMock()
+    async with asyncio.TaskGroup() as tasks:
+        pool.schedule(tasks)
+        await waiting.wait()
+        await asyncio.sleep(0)
+        pool.schedule(tasks)
+        release.set()
+    assert fast.scan.await_count == 2 and slow.scan.await_count == 1
+    assert fast.scan.await_args_list[0].kwargs["batch"] is slow.scan.await_args.kwargs["batch"]
+    first.close()
+    second.close()
+
+
+async def test_shared_backoff_survives_restart(tmp_path) -> None:
+    """One Telegram retry deadline pauses notifications from every group."""
+    from aiogram.exceptions import TelegramRetryAfter
+    from aiogram.methods import SendMessage
+
+    from gradebot.db import Database
+    from gradebot.monitor import GroupMonitors, Monitor
+
+    path = str(tmp_path / "secondary.sqlite3")
+    first, second = Database(":memory:"), Database(path)
+    bot = AsyncMock()
+    pool = GroupMonitors(Monitor(first, None, bot))
+    for user, db in enumerate((first, second), 1):
+        db.register(user, "Alpha Beta")
+        db.queue(user, ["test"])
+    bot.send_message.side_effect = TelegramRetryAfter(
+        method=SendMessage(chat_id=2, text="test"), message="wait", retry_after=60
+    )
+    await pool.get(second).deliver()
+    await pool.get(first).deliver()
+    bot.send_message.assert_awaited_once()
+    second.close()
+    second = Database(path)
+    pool = GroupMonitors(Monitor(first, None, bot))
+    pool.get(second)
+    await pool.get(first).deliver()
+    bot.send_message.assert_awaited_once()
+    first.close()
+    second.close()
+
+
+def test_hidden_birthday_survives_reimport_and_restart(tmp_path) -> None:
+    """Persist an opt-out during blocking and suppress both lookup and notifications."""
+    from datetime import date, datetime
+    from zoneinfo import ZoneInfo
+
+    from gradebot.birthdays import Birthday
+    from gradebot.db import Database
+
+    path = str(tmp_path / "privacy.sqlite3")
+    db = Database(path)
+    db.register(123, "Alpha Beta")
+    db.register(124, "Gamma Delta")
+    assert not db.toggle_birthday_preference(123, "public")
+    assert db.block(123)
+    db.close()
+    db = Database(path)
+    try:
+        db.replace_birthdays([Birthday("ALPHA BETA", 4, 1)])
+        assert not db.upcoming_birthdays(124, date(2026, 4, 1))
+        assert db.enqueue_birthdays(datetime(2026, 4, 1, 10, tzinfo=ZoneInfo("Europe/Moscow"))) == 0
+        assert db.unblock(123)
+        assert db.join(123, None, "Alpha Beta", db.create_invitation())
+        assert not db.birthday_preferences(123)[0]
+        assert db.toggle_birthday_preference(123, "public")
+        assert db.upcoming_birthdays(124, date(2026, 4, 1))
+    finally:
+        db.close()

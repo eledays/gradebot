@@ -18,6 +18,7 @@ class Groups:
         root.bootstrap_groups()
         root.enable_moderation_scope()
         self.stores = {1: root}
+        self._members: dict[int, Database] = {}
         try:
             for row in root.directory_rows():
                 if row["id"] != 1:
@@ -70,7 +71,16 @@ class Groups:
 
     def membership(self, user: int) -> Database | None:
         """A leader without a profile also reserves their group."""
-        return next((db for db in self.stores.values() if db.authorized(user)), None)
+        # Only cache positive hints. Every hit must still pass a live authorization check.
+        previous = self._members.get(user)
+        if previous and previous.authorized(user):
+            return previous
+        self._members.pop(user, None)
+        for db in self.stores.values():
+            if db is not previous and db.authorized(user):
+                self._members[user] = db
+                return db
+        return None
 
     def assign(self, group: int, user: int | None) -> None:
         """Replace a leader without transferring accounts or lifting blocks."""

@@ -1,3 +1,4 @@
+import hashlib
 import secrets
 import sqlite3
 import time
@@ -53,6 +54,29 @@ class MemberStore(Connection):
             token = secrets.token_urlsafe(24)
         self.execute("INSERT INTO invitations VALUES(?,?)", (token, time.time() + lifetime))
         return token
+
+    @staticmethod
+    def invitation_id(token: str) -> str:
+        """Expose a stable non-secret reference instead of embedding a link in a callback."""
+        return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+    def active_invitations(self) -> list[tuple[str, float]]:
+        """List reference IDs and expiry times without returning invitation secrets."""
+        rows = self.all("SELECT token,expires_at FROM invitations WHERE expires_at>? ORDER BY expires_at",
+                        (time.time(),))
+        return [(self.invitation_id(row["token"]), row["expires_at"]) for row in rows]
+
+    def revoke_invitation(self, reference: str) -> bool:
+        """Retire a shared link and all incomplete joins, preserving existing members."""
+        with self.conn:
+            matches = [row["token"] for row in self.all(
+                "SELECT token FROM invitations WHERE expires_at>?", (time.time(),)
+            ) if self.invitation_id(row["token"]) == reference]
+            if len(matches) != 1:
+                return False
+            self.conn.execute("DELETE FROM registration_drafts WHERE token=?", matches)
+            self.conn.execute("DELETE FROM invitations WHERE token=?", matches)
+        return True
 
     def invitation_valid(self, token: str) -> bool:
         """Check whether an invitation is still usable."""

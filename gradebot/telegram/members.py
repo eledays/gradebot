@@ -1,7 +1,12 @@
 import secrets
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     Message,
 )
 
@@ -52,10 +57,71 @@ async def invite(message: Message, ctx: BotContext) -> None:
         return
     token = ctx.db.create_invitation(hours * 3600)
 
-    text = messages.render("groups.invitation", hours=hours, username=username, token=token)
+    text = messages.render(
+        "groups.invitation",
+        hours=hours,
+        username=username,
+        token=token,
+        reference=ctx.db.invitation_id(token)[:8],
+    )
     if ctx.groups:
         text = messages.render("groups.intro", name=ctx.groups.label(ctx.db)) + "\n" + text
     await message.answer(text, parse_mode="HTML")
+
+
+async def invites(message: Message, ctx: BotContext) -> None:
+    """List current links with non-secret IDs so revoked links cannot be copied from history."""
+    if message.from_user.id != ctx.db.admin_id():
+        await message.answer(messages.render("replies.invite_1"))
+        return
+    rows = ctx.db.active_invitations()
+    if not rows:
+        await message.answer(messages.render("links.empty"))
+        return
+    lines, actions = [messages.render("links.title"), ""], {}
+    scope = ctx.db.moderation_scope()
+    for reference, timestamp in rows:
+        date = datetime.fromtimestamp(timestamp, ZoneInfo("Europe/Moscow")).strftime("%d.%m %H:%M")
+        anchor = "#" + reference[:8]
+        lines.append(messages.render("links.row", ref=anchor, date=date))
+        actions[anchor] = [(messages.render("links.revoke", ref=anchor), f"link_ask:{reference}:{scope}")]
+    await send_view(message, ctx.db, lines, admin=True, actions=actions)
+
+
+async def revoke_invite(callback: CallbackQuery, ctx: BotContext) -> None:
+    """Require confirmation from the same group's current leadership term."""
+    action, reference, scope = callback.data.split(":")
+    if (
+        not isinstance(callback.message, Message)
+        or callback.from_user.id != ctx.db.admin_id()
+        or scope != ctx.db.moderation_scope()
+    ):
+        await callback.answer(messages.render("replies.stale_action"), show_alert=True)
+        return
+    if action == "link_ask":
+        if reference not in dict(ctx.db.active_invitations()):
+            await callback.answer(messages.render("links.expired"), show_alert=True)
+            return
+        buttons = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text=messages.render("changes.confirm"), callback_data=f"link_yes:{reference}:{scope}"
+                    ),
+                    InlineKeyboardButton(
+                        text=messages.render("actions.cancel"), callback_data=f"link_no:{reference}:{scope}"
+                    ),
+                ]
+            ]
+        )
+        await callback.answer()
+        await callback.message.answer(messages.render("links.ask", ref=reference[:8]), reply_markup=buttons)
+        return
+    key = "actions.cancelled"
+    if action == "link_yes":
+        key = "links.done" if ctx.db.revoke_invitation(reference) else "links.expired"
+    await callback.answer()
+    await callback.message.edit_text(messages.render(key))
 
 
 async def rename_member(message: Message, ctx: BotContext) -> None:

@@ -1,16 +1,19 @@
 """Private global administration, restricted to directory and membership operations."""
 
 import re
+import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from ..db import Database
 from ..groups import Groups
 from ..messages import messages
 from ..monitor import GroupMonitors
-from ..presentation import MODERATION_ACTIONS
+from ..presentation import MODERATION_ACTIONS, paginate
 from . import admin_actions, guide
 from .access import approve_name, name_requests
 from .admin_actions import Change, number
@@ -27,21 +30,6 @@ def manage(groups: Groups, actor: int, text: str) -> list[str] | Change | None:
         return None
     command, *args = parts
     command = command.partition("@")[0].lower()
-    root = groups.root
-    if command == "/groups":
-        lines = [messages.render("groups.admins", ids=", ".join(map(str, root.global_ids())))]
-        for row in root.directory_rows():
-            db = groups.stores[row["id"]]
-            lines.append(
-                messages.render(
-                    "groups.row",
-                    group=row["id"],
-                    name=row["name"],
-                    leader=db.admin_id() or "—",
-                    count=len(db.member_rows()),
-                )
-            )
-        return lines
     try:
         match command, args:
             case "/newgroup", [_, *_]:
@@ -80,7 +68,60 @@ def manage(groups: Groups, actor: int, text: str) -> list[str] | Change | None:
     return [messages.render("groups.done")]
 
 
-async def respond(message: Message, lines: list[str], *, directory: bool = False) -> None:
+def directory(
+    groups: Groups, interval: int, mode: str, page: int, query: str = ""
+) -> tuple[str, InlineKeyboardMarkup | None]:
+    """Rebuild directory pages on demand so old messages never grant persistent access."""
+    root = groups.root
+    now = time.time()
+    lines = [
+        messages.render("health.title")
+        if mode == "status"
+        else messages.render("groups.admins", ids=", ".join(map(str, root.global_ids())))
+    ]
+    for row in root.directory_rows():
+        if query and query.casefold() not in row["name"].casefold():
+            continue
+        db = groups.stores[row["id"]]
+        if mode == "status":
+            counts = dict(db.health(now, interval))
+            timestamp = counts.pop("latest")
+            date = (
+                datetime.fromtimestamp(timestamp, ZoneInfo("Europe/Moscow")).strftime("%d.%m %H:%M")
+                if timestamp
+                else messages.render("health.missing")
+            )
+            lines.append(
+                messages.render("health.row", group=row["id"], name=row["name"], date=date, **counts)
+            )
+        else:
+            lines.append(
+                messages.render(
+                    "groups.row",
+                    group=row["id"],
+                    name=row["name"],
+                    leader=db.admin_id() or "—",
+                    count=len(db.member_rows()),
+                )
+            )
+    if len(lines) == 1:
+        lines.append(messages.render("health.empty"))
+    pages = paginate(lines, limit=1800)
+    page = min(page, len(pages) - 1)
+    buttons = guide.links(("roles", "accounts")).inline_keyboard if mode == "groups" else []
+    if len(pages) > 1:
+        buttons.insert(
+            0,
+            [
+                InlineKeyboardButton(text=label, callback_data=f"directory:{mode}:{index}")
+                for label, index in (("‹", page - 1), ("›", page + 1))
+                if 0 <= index < len(pages)
+            ],
+        )
+    return pages[page].rstrip(), InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
+
+
+async def respond(message: Message, lines: list[str]) -> None:
     """Send bounded HTML pages without persisting global member lists in a group."""
     page = ""
     for line in lines:
@@ -89,8 +130,7 @@ async def respond(message: Message, lines: list[str], *, directory: bool = False
             page = ""
         page += line + "\n"
     if page:
-        buttons = guide.links(("roles", "accounts")) if directory else None
-        await message.answer(page.rstrip(), parse_mode="HTML", reply_markup=buttons)
+        await message.answer(page.rstrip(), parse_mode="HTML")
 
 
 class GroupDispatch:
@@ -102,6 +142,7 @@ class GroupDispatch:
         self.monitors = monitors
         self.context = context
         self.contexts: dict[Database, BotContext] = {}
+        self.searches: dict[tuple[int, int], str] = {}
         self.bindings: dict[int, tuple[Database, str]] = {}
 
     async def __call__(
@@ -119,7 +160,34 @@ class GroupDispatch:
         ):
             await admin_actions.confirm(event, data["state"], self.groups)
             return
+        if isinstance(event, CallbackQuery) and re.fullmatch(
+            r"directory:(groups|status):[0-9]{1,8}", event.data or ""
+        ):
+            if (
+                not isinstance(event.message, Message)
+                or event.message.chat.type != "private"
+                or user not in self.groups.root.global_ids()
+            ):
+                await event.answer(messages.render("help.unavailable"), show_alert=True)
+                return
+            _, mode, index = event.data.split(":")
+            query = self.searches.get((user, event.message.message_id), "")
+            body, buttons = directory(self.groups, self.monitors.first.interval, mode, int(index), query)
+            await event.answer()
+            await event.message.edit_text(body, parse_mode="HTML", reply_markup=buttons)
+            return
         if private and command.startswith("/"):
+            mode = command.partition("@")[0].lower().removeprefix("/")
+            if mode in {"groups", "status"} and user in self.groups.root.global_ids():
+                await data["state"].clear()
+                query = payload.strip()
+                body, buttons = directory(self.groups, self.monitors.first.interval, mode, 0, query)
+                result = await event.answer(body, parse_mode="HTML", reply_markup=buttons)
+                if query and isinstance(result, Message):
+                    if len(self.searches) >= 256:
+                        self.searches.pop(next(iter(self.searches)))
+                    self.searches[(user, result.message_id)] = query
+                return
             if command == "/cancel" and (await data["state"].get_data()).get("global_change"):
                 await data["state"].clear()
                 await event.answer(messages.render("actions.cancelled"))
@@ -130,7 +198,7 @@ class GroupDispatch:
                 if isinstance(lines, Change):
                     await admin_actions.ask(event, data["state"], lines, self.groups)
                     return
-                await respond(event, lines, directory=command.partition("@")[0].lower() == "/groups")
+                await respond(event, lines)
                 return
         invitation = payload.strip() if private and command == "/start" else ""
         if private and command == "/start" and not invitation.startswith("mcp_"):
