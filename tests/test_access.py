@@ -44,6 +44,13 @@ def app(tmp_path, request):
             )
             await dispatcher.feed_update(bot, Update(update_id=1, message=message))
 
+        async def confirmed(self, text: str, user_id: int = 999) -> None:
+            """Submit a private action and use its actual one-time confirmation."""
+            await self.send(text, user_id)
+            button = self.last_message_to(user_id).reply_markup.inline_keyboard[0][0]
+            assert button.callback_data.startswith("cohort:yes:")
+            await self.click(button.callback_data, user_id)
+
         async def click(self, value, user_id=999):
             callback = CallbackQuery(
                 id="test",
@@ -513,7 +520,7 @@ async def test_group_roles_invites_and_help(app) -> None:
     """Simulate global administration, student onboarding and immediate demotion."""
     await app.send("/newgroup БПИ261")
     other = app.groups.stores[2]
-    await app.send("/leader 2 101")
+    await app.confirmed("/leader 2 101")
     assert other.admin_id() == 101
     await app.send("/start", 101)
     await app.send("Alpha Beta", 101)
@@ -534,16 +541,16 @@ async def test_group_roles_invites_and_help(app) -> None:
     assert other.name_request(102)
     await app.click(decision, 101)
     assert not other.name_request(102)
-    await app.send("/global 103")
+    await app.confirmed("/global 103")
     await app.send("/users 2", 103)
     assert "102" in app.replies()[-1]
     await app.send("/grades", 103)
     assert not app.groups.membership(103)
-    await app.send("/leader 2 102", 103)
+    await app.confirmed("/leader 2 102", 103)
     await app.send("/members", 101)
     assert other.admin_id() == 102
     assert "Beta Gamma" not in app.replies()[-1]
-    await app.send("/unglobal 103")
+    await app.confirmed("/unglobal 103")
     await app.send("/unleader 2", 103)
     assert other.admin_id() == 102
 
@@ -562,7 +569,7 @@ async def test_guide_navigation_and_live_roles(app) -> None:
     assert "/invite" in app.replies()[-1] and "/remove" not in app.replies()[-1]
     await app.click("guide:home")
     assert app.replies()[-1] == home.text
-    await app.send("/global 501")
+    await app.confirmed("/global 501")
     await app.send("/help", 501)
     assert "/groups" in app.replies()[-1] and "/grades" not in app.replies()[-1]
     await app.click("guide:roles", 501)
@@ -572,14 +579,14 @@ async def test_guide_navigation_and_live_roles(app) -> None:
     await app.send("/leader", 501)
     assert "/leader" in app.replies()[-1] and "/unleader" not in app.replies()[-1]
     app.db.register(502, "Alpha Beta")
-    await app.send("/leader 1 502", 501)
+    await app.confirmed("/leader 1 502", 501)
     await app.send("Студенты", 502)
     assert "Создать ссылку" in {
         b.text for row in app.bot.session.await_args.args[1].reply_markup.keyboard for b in row
     }
     await app.send("Главное меню", 502)
     assert len(app.bot.session.await_args.args[1].reply_markup.keyboard) == 4
-    await app.send("/unleader 1", 501)
+    await app.confirmed("/unleader 1", 501)
     await app.click("guide:sheets", 502)
     assert app.bot.session.await_args.args[1].show_alert
     await app.send("/name", 502)
@@ -623,7 +630,7 @@ async def test_hidden_after_removal(app: object) -> None:
     if db.birthday_preferences(123)[0]:
         db.toggle_birthday_preference(123, "public")
     assert not db.upcoming_birthdays(124, date.today())
-    await app.send("/dropuser 1 123")
+    await app.confirmed("/dropuser 1 123")
     assert not db.authorized(123)
     assert not db.upcoming_birthdays(124, date.today())
 
@@ -634,7 +641,7 @@ async def test_old_proposal_after_transfer(app: object) -> None:
     db = app.db
     db.register(123, "Alpha Beta")
     db.set_global(500, True)
-    await app.send("/leader 1 123", 500)
+    await app.confirmed("/leader 1 123", 500)
     other = app.groups.stores[app.groups.save("B")]
     for store in (db, other):
         store.add_sheet(
@@ -649,9 +656,9 @@ async def test_old_proposal_after_transfer(app: object) -> None:
     await app.send("/pending", 123)
     buttons = app.bot.session.await_args.args[1].reply_markup.inline_keyboard
     previous = next(b.callback_data for row in buttons for b in row if b.callback_data.startswith("reject:"))
-    await app.send("/unleader 1", 500)
-    await app.send("/dropuser 1 123", 500)
-    await app.send("/leader 2 123", 500)
+    await app.confirmed("/unleader 1", 500)
+    await app.confirmed("/dropuser 1 123", 500)
+    await app.confirmed("/leader 2 123", 500)
     await app.send("/start", 123)
     await app.send("Alpha Beta", 123)
     assert other.admin_id() == 123 and len(other.sheets_by_status("pending")) == 1
@@ -706,7 +713,7 @@ async def test_role_change_while_waiting(app: object) -> None:
     async with app.monitor.delivery_lock:
         task = asyncio.create_task(app.click(button))
         await asyncio.wait_for(waiting.wait(), 3)
-        await app.send("/unleader 1", 500)
+        await app.confirmed("/unleader 1", 500)
         assert app.db.admin_id() is None
     await task
     assert app.db.sheet(sheet, "approved") is not None
@@ -730,8 +737,64 @@ async def test_name_unreachable_reviewer(app: object) -> None:
     assert app.db.name_request(123)
     assert app.replies()[-1] == messages.render("replies.name_delivery_failed")
     app.bot.session.side_effect = None
-    await app.send("/leader 1 124")
+    await app.confirmed("/leader 1 124")
     await app.send("/requests", 124)
     action = app.last_message_to(124).reply_markup.inline_keyboard[0][0].callback_data
     await app.click(action, 124)
     assert app.db.name_request(123) is None
+
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_global_decision_is_bound_to_actor_profile_and_role(app: object) -> None:
+    """Old buttons cannot affect a replacement profile, even with the same Telegram ID."""
+    app.db.register(111, "Alpha Beta")
+    app.db.set_global(222, True)
+    await app.send("/dropuser 1 111")
+    assert app.db.authorized(111)
+    decision = app.last_message_to(999).reply_markup.inline_keyboard[0][0].callback_data
+    await app.click(decision, 222)
+    assert app.db.authorized(111)
+    await app.confirmed("/dropuser 1 111", 222)
+    app.db.register(111, "Alpha Beta")
+    await app.click(decision)
+    assert app.db.authorized(111)
+    await app.send("/blockuser 1 111", 222)
+    second = app.last_message_to(222).reply_markup.inline_keyboard[0][0].callback_data
+    await app.confirmed("/unglobal 222")
+    await app.click(second, 222)
+    assert app.db.authorized(111)
+    await app.confirmed("/blockuser 1 111")
+    assert app.db.blocked(111)
+    await app.confirmed("/unblock 1 111")
+    assert not app.db.blocked(111)
+
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_role_confirmation_cancel_and_expiry(app: object, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No privilege changes on cancellation, timeout, repeated taps or a competing appointment."""
+    from gradebot.telegram import admin_actions
+
+    await app.send("/global 120")
+    assert 120 not in app.db.global_ids()
+    yes, no = app.last_message_to(999).reply_markup.inline_keyboard[0]
+    await app.click(no.callback_data)
+    await app.click(yes.callback_data)
+    assert 120 not in app.db.global_ids()
+    await app.send("/global 120")
+    decision = app.last_message_to(999).reply_markup.inline_keyboard[0][0].callback_data
+    with monkeypatch.context() as patch:
+        patch.setattr(admin_actions, "time", SimpleNamespace(monotonic=lambda: float("inf")))
+        await app.click(decision)
+    assert 120 not in app.db.global_ids()
+    await app.confirmed("/global 120")
+    await app.send("/leader 1 321", 120)
+    first = app.last_message_to(120).reply_markup.inline_keyboard[0][0].callback_data
+    await app.confirmed("/leader 1 322")
+    await app.click(first, 120)
+    assert app.db.admin_id() == 322
+    assert "староста" in app.last_message_to(322).text
+    await app.send("/unleader 1", 120)
+    button = app.last_message_to(120).reply_markup.inline_keyboard[0][0].callback_data
+    await app.send("/cancel", 120)
+    await app.click(button, 120)
+    assert app.db.admin_id() == 322

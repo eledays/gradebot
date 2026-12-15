@@ -11,21 +11,14 @@ from ..groups import Groups
 from ..messages import messages
 from ..monitor import GroupMonitors
 from ..presentation import MODERATION_ACTIONS
-from ..sheets import valid_name
-from . import guide
+from . import admin_actions, guide
 from .access import approve_name, name_requests
+from .admin_actions import Change, number
 from .context import BotContext
 from .middleware import AccessMiddleware
 
 
-def number(value: str) -> int:
-    """Validate positive SQLite identifiers."""
-    if not value.isdecimal() or not 0 < int(value) < 2**63:
-        raise ValueError
-    return int(value)
-
-
-def manage(groups: Groups, actor: int, text: str) -> list[str] | None:
+def manage(groups: Groups, actor: int, text: str) -> list[str] | Change | None:
     """Handle global commands without entering another group's Telegram context."""
     if actor not in groups.root.global_ids():
         return None
@@ -58,17 +51,6 @@ def manage(groups: Groups, actor: int, text: str) -> list[str] | None:
                 ]
             case "/groupname", [group, _, *_]:
                 groups.save(" ".join(args[1:]), number(group))
-            case "/leader", [group, user]:
-                group_id, telegram_id = number(group), number(user)
-                try:
-                    groups.assign(group_id, telegram_id)
-                except ValueError:
-                    return [messages.render("groups.conflict")]
-            case "/unleader", [group]:
-                groups.assign(number(group), None)
-            case "/global" | "/unglobal", [user]:
-                if not root.set_global(number(user), command == "/global"):
-                    return [messages.render("groups.role_error")]
             case "/users", [group]:
                 db = groups.stores[number(group)]
                 return [
@@ -80,23 +62,11 @@ def manage(groups: Groups, actor: int, text: str) -> list[str] | None:
                     )
                     for row in db.member_rows()
                 ] or [messages.render("replies.members_empty")]
-            case "/unblock", [group, user]:
-                if not groups.stores[number(group)].unblock(number(user)):
-                    raise ValueError
-            case "/dropuser" | "/blockuser", [group, user]:
-                db = groups.stores[number(group)]
-                target = number(user)
-                row = next((r for r in db.member_rows() if r["telegram_id"] == target), None)
-                if not row or not db.remove_user(row["local_id"], block=command == "/blockuser"):
-                    raise ValueError
-            case "/edituser", [group, user, _, *_]:
-                db = groups.stores[number(group)]
-                name = " ".join(args[2:])
-                target = number(user)
-                if actor == target or not valid_name(name) or not db.change_name(target, name):
-                    raise ValueError
             case _:
                 action = command.removeprefix("/")
+                change = admin_actions.prepare(groups, actor, action, args)
+                if change is not None:
+                    return change if isinstance(change, Change) else [change]
                 if action in messages.templates()["group_examples"]:
                     example = messages.render(f"group_examples.{action}")
                     return [messages.render("groups.example", example=example)]
@@ -144,10 +114,22 @@ class GroupDispatch:
         text = (event.text or "") if isinstance(event, Message) else ""
         private = isinstance(event, Message) and event.chat.type == "private"
         command, _, payload = text.partition(" ")
+        if isinstance(event, CallbackQuery) and re.fullmatch(
+            r"cohort:(yes|no):[a-f0-9]{20}", event.data or ""
+        ):
+            await admin_actions.confirm(event, data["state"], self.groups)
+            return
         if private and command.startswith("/"):
+            if command == "/cancel" and (await data["state"].get_data()).get("global_change"):
+                await data["state"].clear()
+                await event.answer(messages.render("actions.cancelled"))
+                return
             lines = manage(self.groups, user, text)
             if lines is not None:
                 await data["state"].clear()
+                if isinstance(lines, Change):
+                    await admin_actions.ask(event, data["state"], lines, self.groups)
+                    return
                 await respond(event, lines, directory=command.partition("@")[0].lower() == "/groups")
                 return
         invitation = payload.strip() if private and command == "/start" else ""
