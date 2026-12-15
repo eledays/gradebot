@@ -256,9 +256,9 @@ class McpOAuth:
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         """Resolve the authenticated Telegram account and recheck live access."""
-        store = self.access_store(digest(token))
         if not re.fullmatch(SECRET_PATTERN, token):
             return None
+        store = self.access_store(digest(token))
         row = store.mcp_access(digest(token))
         if row is None or store.mcp_profile(row["telegram_id"]) is None:
             return None

@@ -47,6 +47,9 @@ class MemberStore(Connection):
     def create_invitation(self, lifetime: int = 86400) -> str:
         """Create an expiring shared invitation token."""
         token = secrets.token_urlsafe(24)
+        # /start reserves this prefix for OAuth consent.
+        while token.startswith("mcp_"):
+            token = secrets.token_urlsafe(24)
         self.execute("INSERT INTO invitations VALUES(?,?)", (token, time.time() + lifetime))
         return token
 

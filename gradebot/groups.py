@@ -62,6 +62,10 @@ class Groups:
         self.stores[group] = db
         return group
 
+    def label(self, db: Database) -> str:
+        """Read the current group name, including changes made during polling."""
+        return next(row["name"] for row in self.root.directory_rows() if self.stores[row["id"]] is db)
+
     def membership(self, user: int) -> Database | None:
         """A leader without a profile also reserves their group."""
         return next((db for db in self.stores.values() if db.authorized(user)), None)

@@ -80,13 +80,22 @@ class BotContext:
         if self.groups:
             if user_id in self.groups.root.global_ids():
                 text += "\n\n" + messages.render("groups.hint")
-            name = next(row["name"] for row in self.groups.root.directory_rows()
-                        if self.groups.stores[row["id"]] is self.db)
+            name = self.groups.label(self.db)
             leader = self.db.admin_id()
-            contact = (messages.render("groups.contact", name=name, leader=leader)
-                       if leader else messages.render("groups.vacant", name=name))
+            contact = (
+                messages.render("groups.contact", name=name, leader=leader)
+                if leader
+                else messages.render("groups.vacant", name=name)
+            )
             text += "\n\n" + contact
         return text
+
+    def introduction(self) -> str:
+        """Show which group will receive a new profile before name entry."""
+        prompt = messages.render("registration.intro")
+        if self.groups:
+            return messages.render("groups.intro", name=self.groups.label(self.db)) + "\n\n" + prompt
+        return prompt
 
     def registered(self, user_id: int) -> bool:
         """Check whether a user has an active profile."""

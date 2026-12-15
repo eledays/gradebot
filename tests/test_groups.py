@@ -64,3 +64,40 @@ def test_directory_restart_and_isolation(tmp_path) -> None:
     assert db.global_ids() == [1, 4] and db.admin_id() is None
     groups.close()
     db.close()
+
+
+async def test_scheduled_groups_share_source_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refresh two groups from one tab, keeping recipients and birthday rosters local."""
+    from gradebot.birthdays import Birthday
+    from gradebot.db import Database
+    from gradebot.monitor import Monitor
+
+    download = AsyncMock(return_value=[["A", "B"], ["Alpha Beta", "x"], ["Gamma Delta", "y"]])
+    discover = AsyncMock(return_value=[])
+    monkeypatch.setattr("gradebot.monitor.fetch_sheet", download)
+    monkeypatch.setattr("gradebot.monitor.discover_sheets", discover)
+    stores = [Database(":memory:"), Database(":memory:")]
+    stores[0].replace_birthdays([Birthday("Alpha Beta", 1, 1)])
+    assert stores[1].birthday_count() == 0
+    for uid, (db, name) in enumerate(zip(stores, ["Alpha Beta", "Gamma Delta"], strict=True), 1):
+        db.register(uid, name)
+        db.add_sheet(
+            "Shared",
+            "https://docs.google.com/spreadsheets/d/shared/edit#gid=1",
+            1,
+            (1,),
+            uid,
+            "approved",
+            notify=False,
+        )
+    batch = RefreshBatch()
+    results = await asyncio.gather(
+        *(Monitor(db, AsyncMock(), AsyncMock()).scan(scheduled=True, batch=batch) for db in stores)
+    )
+    assert all(report["updated"] == 1 for report in results)
+    download.assert_awaited_once()
+    discover.assert_awaited_once()
+    assert len(batch.indexes) == 1
+    for uid, db in enumerate(stores, 1):
+        assert [row[0] for row in db.all("SELECT user_id FROM outbox")] == [uid]
+        db.close()

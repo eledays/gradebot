@@ -47,11 +47,15 @@ async def invite(message: Message, ctx: BotContext) -> None:
         await message.answer(messages.render("replies.invite_2"))
         return
     username = (await message.bot.get_me()).username
+    if message.from_user.id != ctx.db.admin_id():
+        await message.answer(messages.render("replies.invite_1"))
+        return
     token = ctx.db.create_invitation(hours * 3600)
 
-    await message.answer(
-        f"Ссылка действует {hours} ч:\nhttps://t.me/{username}?start={token}\n\nЕё можно отправить в чат"
-    )
+    text = messages.render("groups.invitation", hours=hours, username=username, token=token)
+    if ctx.groups:
+        text = messages.render("groups.intro", name=ctx.groups.label(ctx.db)) + "\n" + text
+    await message.answer(text, parse_mode="HTML")
 
 
 async def rename_member(message: Message, ctx: BotContext) -> None:
@@ -72,7 +76,11 @@ async def rename_member(message: Message, ctx: BotContext) -> None:
         return
     name = " ".join(parts[2].split())
     member = ctx.db.member_by_local_id(local_id)
-    if member is None or (ctx.groups and member["telegram_id"] == message.from_user.id) or not ctx.db.change_name(member["telegram_id"], name):
+    if (
+        member is None
+        or (ctx.groups and member["telegram_id"] == message.from_user.id)
+        or not ctx.db.change_name(member["telegram_id"], name)
+    ):
         await message.answer(messages.render("replies.rename_member_3"))
         return
     await message.answer(messages.render("replies.rename_member_4"))

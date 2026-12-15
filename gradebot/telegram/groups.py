@@ -1,5 +1,6 @@
 """Private global administration, restricted to directory and membership operations."""
 
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -132,7 +133,21 @@ class GroupDispatch:
                 await data["state"].clear()
                 await respond(event, lines)
                 return
-        db = self.groups.resolve(user, payload.strip() if private and command == "/start" else "")
+        invitation = payload.strip() if private and command == "/start" else ""
+        db = self.groups.resolve(user, invitation)
+        if (
+            invitation
+            and not invitation.startswith("mcp_")
+            and db.authorized(user)
+            and any(
+                other is not db and other.invitation_valid(invitation)
+                for other in self.groups.stores.values()
+            )
+        ):
+            await event.answer(
+                messages.render("groups.already", name=self.groups.label(db)), parse_mode="HTML"
+            )
+            return
         global_admin = user in self.groups.root.global_ids()
         if global_admin and private and command in ("/help", "/start") and not db.authorized(user):
             if command == "/help" or not payload:
@@ -141,7 +156,7 @@ class GroupDispatch:
         if (
             global_admin
             and isinstance(event, CallbackQuery)
-            and (event.data or "").startswith(("name_approve:", "name_reject:"))
+            and re.fullmatch(r"name_(approve|reject):[0-9]+:[a-f0-9]{24}", event.data or "")
             and isinstance(event.message, Message)
             and event.message.chat.type == "private"
         ):
@@ -158,7 +173,7 @@ class GroupDispatch:
             self.bindings[user] = binding
         ctx = self.context_for(db)
         data["ctx"] = ctx
-        return await AccessMiddleware(db, ctx.contact_username)(handler, event, data)
+        return await AccessMiddleware(db, self.context.contact_username)(handler, event, data)
 
     def context_for(self, db: Database) -> BotContext:
         """Resolve group-local services and contact details."""

@@ -128,6 +128,14 @@ class RefreshBatch:
         """Keep even failed requests until this refresh finishes."""
         self.tasks: dict[tuple, asyncio.Task[Any]] = {}
         self.limit = asyncio.Semaphore(4)
+        self.indexes: dict[int, IndexedSheetLookup] = {}
+
+    def lookup(self, sheet: Sheet) -> IndexedSheetLookup:
+        """Build one name index per parsed layout, including shared cohort sheets."""
+        # Each index keeps its sheet alive, so object IDs cannot be reused in this batch.
+        if id(sheet) not in self.indexes:
+            self.indexes[id(sheet)] = IndexedSheetLookup(sheet)
+        return self.indexes[id(sheet)]
 
     async def once(self, key: tuple, load: Callable[[], Coroutine[Any, Any, T]]) -> T:
         """Coalesce concurrent reads with the same canonical source."""
@@ -369,7 +377,7 @@ class Monitor:
                     snapshots = {row["user_id"]: row["grades"] for row in self.db.all(
                         "SELECT user_id,grades FROM snapshots WHERE sheet_id=?", (sheet_id,)
                     )}
-                    lookup = IndexedSheetLookup(parsed)
+                    lookup = batch.lookup(parsed) if batch else IndexedSheetLookup(parsed)
                     for user in users:
                         user_id = user["id"]
                         status, grades = lookup.lookup(user["name"])
@@ -530,8 +538,8 @@ class GroupMonitors:
         deadline = 0.0
         async with asyncio.TaskGroup() as tasks:
             while True:
-                batch = RefreshBatch()
                 due = time.monotonic() >= deadline
+                batch = RefreshBatch() if due else None
                 scans = []
                 for db in tuple(stores.values()):
                     monitor = self.get(db)
@@ -544,5 +552,6 @@ class GroupMonitors:
                 if scans:
                     await asyncio.gather(*scans, return_exceptions=True)
                     deadline = time.monotonic() + self.first.interval
+                    del batch
 
                 await asyncio.sleep(1)

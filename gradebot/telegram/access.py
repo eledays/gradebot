@@ -34,7 +34,7 @@ async def start(message: Message, ctx: BotContext, state: FSMContext) -> None:
         return
     if user_id == ctx.db.admin_id() and ctx.db.member_name(user_id) is None:
         await state.set_state(Dialog.admin_name)
-        await message.answer(messages.render("registration.intro"), parse_mode="HTML")
+        await message.answer(ctx.introduction(), parse_mode="HTML")
         return
     if not ctx.db.authorized(user_id):
         token = payload
@@ -47,7 +47,7 @@ async def start(message: Message, ctx: BotContext, state: FSMContext) -> None:
             await message.answer(messages.render("access.expired", contact=suffix))
             return
         ctx.db.begin_join(user_id, token)
-        await message.answer(messages.render("registration.intro"), parse_mode="HTML")
+        await message.answer(ctx.introduction(), parse_mode="HTML")
         return
     first = not ctx.registered(user_id)
     ctx.db.activate(user_id)
@@ -183,7 +183,8 @@ async def requested_name(message: Message, ctx: BotContext, state: FSMContext) -
             inline_keyboard=[
                 [
                     InlineKeyboardButton(
-                        text=messages.render("actions.approve"), callback_data=f"name_approve:{user_id}:{token}"
+                        text=messages.render("actions.approve"),
+                        callback_data=f"name_approve:{user_id}:{token}",
                     ),
                     InlineKeyboardButton(
                         text=messages.render("actions.reject"), callback_data=f"name_reject:{user_id}:{token}"
@@ -202,8 +203,12 @@ async def approve_name(callback: CallbackQuery, ctx: BotContext, *, global_revie
     action, raw_id, *revision = callback.data.split(":")
     approve = action == "name_approve"
     user_id = int(raw_id)
-    if (not revision or user_id >= 2**63 or (ctx.groups and user_id == callback.from_user.id)
-            or not ctx.db.decide_name_request(user_id, revision[0], approve=approve)):
+    if (
+        not revision
+        or user_id >= 2**63
+        or (ctx.groups and user_id == callback.from_user.id)
+        or not ctx.db.decide_name_request(user_id, revision[0], approve=approve)
+    ):
         await callback.answer(messages.render("replies.approve_name_2"), show_alert=True)
         return
     result = messages.render("replies.name_approved" if approve else "replies.name_rejected")
