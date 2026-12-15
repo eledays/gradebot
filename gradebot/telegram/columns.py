@@ -99,6 +99,7 @@ async def select_column(callback: CallbackQuery, ctx: BotContext, state: FSMCont
     if callback.from_user.id != ctx.db.admin_id():
         await callback.answer(messages.render("replies.select_column_1"), show_alert=True)
         return
+    term = ctx.db.moderation_scope()
     _, token, action = callback.data.split(":")
     data = await state.get_data()
     if token != data.get("column_token") or await state.get_state() not in {
@@ -117,6 +118,9 @@ async def select_column(callback: CallbackQuery, ctx: BotContext, state: FSMCont
             try:
                 if data.get("edit_sheet_id"):
                     async with ctx.monitor.lock:
+                        if callback.from_user.id != ctx.db.admin_id() or term != ctx.db.moderation_scope():
+                            await callback.answer(messages.render("replies.stale_action"), show_alert=True)
+                            return
                         ctx.db.update_grade_columns(
                             data["edit_sheet_id"],
                             selected,

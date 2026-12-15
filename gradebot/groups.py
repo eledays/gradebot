@@ -16,6 +16,7 @@ class Groups:
         self.root = root
         self.resources = ExitStack()
         root.bootstrap_groups()
+        root.enable_moderation_scope()
         self.stores = {1: root}
         try:
             for row in root.directory_rows():
@@ -37,6 +38,7 @@ class Groups:
             path = str(file)
         db = Database(path)
         self.resources.callback(db.close)
+        db.enable_moderation_scope()
         return db
 
     def close(self) -> None:
@@ -75,7 +77,15 @@ class Groups:
         db = self.stores[group]
         if user and (db.blocked(user) or self.membership(user) not in (None, db)):
             raise ValueError
+        if user:
+            self.clear_drafts(user)
         db.set_leader(user)
+
+    def clear_drafts(self, user: int) -> None:
+        """A fresh start supersedes all unfinished registrations, even for invalid links."""
+        for db in self.stores.values():
+            if db.has_join_draft(user):
+                db.discard_join_draft(user)
 
     def resolve(self, user: int, invitation: str = "") -> Database:
         """Membership wins over links. Only one registration draft may be active."""
@@ -85,8 +95,5 @@ class Groups:
         if invitation:
             for db in self.stores.values():
                 if db.invitation_valid(invitation):
-                    for other in self.stores.values():
-                        if other is not db:
-                            other.discard_join_draft(user)
                     return db
         return next((db for db in self.stores.values() if db.has_join_draft(user)), self.root)

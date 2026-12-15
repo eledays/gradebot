@@ -1,5 +1,8 @@
 from html import escape
 
+import aiohttp
+from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
     CallbackQuery,
@@ -29,6 +32,7 @@ async def start(message: Message, ctx: BotContext, state: FSMContext) -> None:
         return
     await state.clear()
     user_id = message.from_user.id
+    ctx.db.discard_join_draft(user_id)
     if ctx.db.blocked(user_id):
         await message.answer(messages.render("access.blocked"))
         return
@@ -160,17 +164,71 @@ async def requested_name(message: Message, ctx: BotContext, state: FSMContext) -
         return
     token = ctx.db.request_name(message.from_user.id, name)
     await state.clear()
-    await message.answer(messages.render("replies.requested_name_1"))
     user_id = message.from_user.id
+    try:
+        await send_name_request(
+            message.bot,
+            reviewer,
+            user_id,
+            message.from_user.username,
+            ctx.db.member_name(user_id) or "",
+            name,
+            token,
+        )
+    except (TelegramAPIError, aiohttp.ClientError, TimeoutError):
+        # /requests reads the durable record even when Telegram cannot reach the reviewer.
+        await message.answer(messages.render("replies.name_delivery_failed"))
+        return
+    await message.answer(messages.render("replies.requested_name_1"))
+
+
+async def name_requests(message: Message, ctx: BotContext) -> None:
+    """Recover undelivered requests and hand them to the current reviewer."""
+    user = message.from_user.id
+    global_admin = ctx.groups and user in ctx.groups.root.global_ids()
+    stores = tuple(ctx.groups.stores.values()) if global_admin else (ctx.db,)
+    sent = False
+    for db in stores:
+        leader = db.admin_id()
+        if user != leader and not global_admin:
+            continue
+        for row in db.pending_names():
+            target = row["user_id"]
+            if target == user or db.admin_id() != leader:
+                continue
+            if target == leader:
+                if not ctx.groups or user not in ctx.groups.root.global_ids():
+                    continue
+            elif user != leader:
+                continue
+            await send_name_request(
+                message.bot,
+                user,
+                target,
+                row["username"],
+                row["old_name"],
+                row["name"],
+                row["decision_token"],
+            )
+            sent = True
+    if not sent:
+        key = "replies.names_empty" if global_admin or user == ctx.db.admin_id() else "replies.approve_name_1"
+        await message.answer(messages.render(key))
+
+
+async def send_name_request(
+    bot: Bot, reviewer: int, user_id: int, username: str | None, old_name: str, name: str, token: str
+) -> None:
+    """Send the same revision-bound buttons for new and recovered requests."""
     profile = TrustedHtml(f'<a href="tg://user?id={user_id}">Открыть профиль</a>')
-    await message.bot.send_message(
+    await bot.send_message(
         reviewer,
         messages.render(
             "replies.name_request_admin",
-            old_name=ctx.db.member_name(user_id) or "не указано",
+            old_name=old_name,
             new_name=name,
             telegram_id=user_id,
-            username=f"@{message.from_user.username}" if message.from_user.username else "не указан",
+            username=f"@{username}" if username else "не указан",
             profile=profile,
         ),
         parse_mode="HTML",

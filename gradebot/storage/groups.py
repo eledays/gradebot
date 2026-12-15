@@ -1,5 +1,6 @@
 """Group directory and local role operations."""
 
+import secrets
 import sqlite3
 
 from .connection import Connection
@@ -33,9 +34,23 @@ class GroupStore(Connection):
             ).rowcount
         )
 
+    def enable_moderation_scope(self) -> None:
+        """Bind numeric action IDs to a persistent, group-specific leadership term."""
+        self.execute("INSERT OR IGNORE INTO settings VALUES('moderation_scope',?)", (secrets.token_hex(8),))
+
+    def moderation_scope(self) -> str:
+        """Standalone stores without a group directory use legacy unscoped buttons."""
+        rows = self.all("SELECT value FROM settings WHERE key='moderation_scope'")
+        return rows[0][0] if rows else ""
+
     def set_leader(self, user: int | None) -> None:
         """Replace the sole group administrator and invalidate pending admin views."""
+        if self.admin_id() == user:
+            return
         with self.conn:
+            self.conn.execute(
+                "UPDATE settings SET value=? WHERE key='moderation_scope'", (secrets.token_hex(8),)
+            )
             self.conn.execute("DELETE FROM settings WHERE key='admin'")
             if user:
                 self.conn.execute("INSERT INTO settings VALUES('admin',?)", (str(user),))

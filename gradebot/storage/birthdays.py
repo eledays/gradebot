@@ -1,3 +1,4 @@
+import hashlib
 import sqlite3
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
@@ -12,6 +13,27 @@ from .connection import Connection
 class BirthdayStore(Connection):
     """SQLite operations for birthdays."""
 
+    def _birthday_digest(self, key: str) -> bytes:
+        """Match a roster name without storing a second copy of an erased identity."""
+        salt = self.conn.execute("SELECT value FROM settings WHERE key='birthday_salt'").fetchone()[0]
+        return hashlib.sha256((salt + key).encode()).digest()
+
+    def preserve_birthday_privacy(self, user_id: int) -> None:
+        """Keep an opt-out when a profile disappears or changes its roster name."""
+        row = self.conn.execute(
+            "SELECT name FROM users WHERE telegram_id=? AND birthday_public=0", (user_id,)
+        ).fetchone()
+        if row:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO private_birthdays VALUES(?)",
+                (self._birthday_digest(name_key(row["name"])),),
+            )
+            self._discard_pending_birthdays()
+
+    def birthday_suppressed(self, key: str) -> bool:
+        """Check detached opt-outs, including after an Excel replacement."""
+        return bool(self.all("SELECT 1 FROM private_birthdays WHERE digest=?", (self._birthday_digest(key),)))
+
     def birthday_count(self) -> int:
         """Return the optional roster size without exposing its personal data."""
         return int(self.all("SELECT COUNT(*) FROM birthdays")[0][0])
@@ -23,10 +45,13 @@ class BirthdayStore(Connection):
             for user in self.notification_users()
             if user["telegram_id"] != user_id and not user["birthday_public"]
         }
+        own = self.user_name(user_id)
+        own_key = name_key(own) if own else None
         entries = [
             Birthday(row["name"], row["month"], row["day"])
             for row in self.all("SELECT * FROM birthdays ORDER BY name_key")
             if row["name_key"] not in hidden
+            and (row["name_key"] == own_key or not self.birthday_suppressed(row["name_key"]))
         ]
         return sorted(((item.next_occurrence(today), item) for item in entries), key=lambda entry: entry[0])
 
@@ -77,6 +102,11 @@ class BirthdayStore(Connection):
             self._discard_pending_birthdays()
             self.conn.execute(f"UPDATE users SET {column}=1-{column} WHERE telegram_id=?", (user_id,))
             preferences = self.birthday_preferences(user_id)
+            if preference == "public" and preferences and preferences[0]:
+                key = name_key(self.user_name(user_id))
+                self.conn.execute(
+                    "DELETE FROM private_birthdays WHERE digest=?", (self._birthday_digest(key),)
+                )
             index = 0 if preference == "public" else 1
             return bool(preferences and preferences[index])
 
@@ -150,6 +180,8 @@ class BirthdayStore(Connection):
             names = {user["telegram_id"]: name_key(user["name"]) for user in users}
             hidden = {names[user["telegram_id"]] for user in users if not user["birthday_public"]}
             for row in self.all("SELECT * FROM birthdays ORDER BY name_key"):
+                if self.birthday_suppressed(row["name_key"]):
+                    hidden.add(row["name_key"])
                 birthday = Birthday(row["name"], row["month"], row["day"])
                 occurrence = birthday.next_occurrence(today)
                 days_left = (occurrence - today).days
@@ -205,6 +237,8 @@ class BirthdayStore(Connection):
         reminder = next(key for key, kind in REMINDER_KINDS.items() if kind == event["kind"])
         if not recipient[f"reminder_{reminder}"]:
             return False
-        return not own and all(
-            user["birthday_public"] for user in users if name_key(user["name"]) == event["name_key"]
+        return (
+            not own
+            and not self.birthday_suppressed(event["name_key"])
+            and all(user["birthday_public"] for user in users if name_key(user["name"]) == event["name_key"])
         )

@@ -65,6 +65,11 @@ def app(tmp_path, request):
         def context(self, user_id=999):
             return dispatcher.fsm.get_context(bot=bot, chat_id=user_id, user_id=user_id)
 
+        def last_message_to(self, user: int) -> object:
+            """Find a specific recipient independently of delivery order."""
+            return next(call.args[1] for call in reversed(bot.session.await_args_list)
+                        if getattr(call.args[1], "chat_id", None) == user)
+
         def replies(self):
             return [
                 call.args[1].text for call in bot.session.await_args_list if hasattr(call.args[1], "text")
@@ -122,7 +127,7 @@ async def test_name_request_shows_admin_profile_and_both_names(app):
     app.db.register(123, "Иванов Иван")
     await app.send("/name", 123, username="ivanov")
     await app.send("Петров Петр", 123, username="ivanov")
-    method = app.bot.session.await_args.args[1]
+    method = app.last_message_to(999)
     assert method.chat_id == 999
     assert method.parse_mode == "HTML"
     assert "Иванов Иван" in method.text
@@ -133,7 +138,7 @@ async def test_name_request_shows_admin_profile_and_both_names(app):
     assert first_button.startswith("name_approve:123:")
     await app.send("/name", 123)
     await app.send("Сидоров Семен", 123)
-    current_button = app.bot.session.await_args.args[1].reply_markup.inline_keyboard[0][0].callback_data
+    current_button = app.last_message_to(999).reply_markup.inline_keyboard[0][0].callback_data
     await app.click(first_button)
     assert app.db.member_name(123) == "Иванов Иван"
     assert app.db.name_request(123) == "Сидоров Семен"
@@ -524,7 +529,7 @@ async def test_group_roles_invites_and_help(app) -> None:
     assert not app.db.has_join_draft(102)
     await app.send("/name", 102)
     await app.send("Beta Gamma", 102)
-    decision = app.bot.session.await_args.args[1].reply_markup.inline_keyboard[0][0].callback_data
+    decision = app.last_message_to(101).reply_markup.inline_keyboard[0][0].callback_data
     await app.click(decision, 999)
     assert other.name_request(102)
     await app.click(decision, 101)
@@ -583,3 +588,150 @@ async def test_guide_navigation_and_live_roles(app) -> None:
     await app.click("guide:profile", 502)
     assert "/name" in app.replies()[-1] and "/mcp" not in app.replies()[-1]
     assert state and await app.state(502) == state
+
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_menu_after_name(app: object) -> None:
+    """Keep keyboard labels out of name requests."""
+    from gradebot.telegram.ui import menu
+
+    app.db.register(123, "Alpha Beta")
+    await app.send("/name", 123)
+    await app.send(menu().keyboard[0][0].text, 123)
+    assert app.db.name_request(123) is None
+
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_registration_second_link_invalid(app: object) -> None:
+    """Reject abandoned registration after a broken second link."""
+    other = app.groups.stores[app.groups.save("B")]
+    await app.send("/start " + other.create_invitation(), 123)
+    await app.send("/start expired", 123)
+    await app.send("Alpha Beta", 123)
+    assert not other.authorized(123)
+
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_hidden_after_removal(app: object) -> None:
+    """Keep roster privacy after erasure."""
+    from datetime import date
+
+    db = app.db
+    db.register(123, "Alpha Beta")
+    db.register(124, "Gamma Delta")
+    db.replace_birthdays([Birthday("Alpha Beta", 4, 1)])
+    if db.birthday_preferences(123)[0]:
+        db.toggle_birthday_preference(123, "public")
+    assert not db.upcoming_birthdays(124, date.today())
+    await app.send("/dropuser 1 123")
+    assert not db.authorized(123)
+    assert not db.upcoming_birthdays(124, date.today())
+
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_old_proposal_after_transfer(app: object) -> None:
+    """Reject both previous-group and legacy moderation buttons."""
+    db = app.db
+    db.register(123, "Alpha Beta")
+    db.set_global(500, True)
+    await app.send("/leader 1 123", 500)
+    other = app.groups.stores[app.groups.save("B")]
+    for store in (db, other):
+        store.add_sheet(
+            "Demo",
+            "https://docs.google.com/spreadsheets/d/demo/edit#gid=1",
+            1,
+            (1,),
+            555,
+            "pending",
+            notify=False,
+        )
+    await app.send("/pending", 123)
+    buttons = app.bot.session.await_args.args[1].reply_markup.inline_keyboard
+    previous = next(b.callback_data for row in buttons for b in row if b.callback_data.startswith("reject:"))
+    await app.send("/unleader 1", 500)
+    await app.send("/dropuser 1 123", 500)
+    await app.send("/leader 2 123", 500)
+    await app.send("/start", 123)
+    await app.send("Alpha Beta", 123)
+    assert other.admin_id() == 123 and len(other.sheets_by_status("pending")) == 1
+    await app.click(previous, 123)
+    assert len(other.sheets_by_status("pending")) == 1
+    await app.click("reject:1", 123)
+    assert len(other.sheets_by_status("pending")) == 1
+    await app.send("/pending", 123)
+    buttons = app.last_message_to(123).reply_markup.inline_keyboard
+    current = next(b.callback_data for row in buttons for b in row if b.callback_data.startswith("reject:"))
+    await app.click(current, 123)
+    assert not other.sheets_by_status("pending")
+
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_repeat_leader_keeps_alerts(app: object) -> None:
+    """Repeated assignments must preserve undelivered alerts."""
+    app.db.queue(999, ["demo"], kind="structure", admin=True)
+    await app.send("/leader 1 999")
+    assert len(app.db.all("SELECT id FROM outbox WHERE kind='structure'")) == 1
+
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_role_change_while_waiting(app: object) -> None:
+    """Recheck authority after waiting for a delivery lock."""
+    import asyncio
+
+    app.db.register(999, "Alpha Beta")
+    app.db.set_global(500, True)
+    sheet = app.db.add_sheet(
+        "Demo",
+        "https://docs.google.com/spreadsheets/d/demo/edit#gid=1",
+        1,
+        (1,),
+        999,
+        "approved",
+        notify=False,
+    )
+    await app.send("/remove")
+    await app.send(str(sheet))
+    button = app.bot.session.await_args.args[1].reply_markup.inline_keyboard[0][0].callback_data
+    waiting = asyncio.Event()
+
+    class Busy(asyncio.Lock):
+        async def acquire(self) -> bool:
+            """Signal when the operation is blocked behind an in-flight send."""
+            if self.locked():
+                waiting.set()
+            return await super().acquire()
+
+    app.monitor.delivery_lock = Busy()
+    async with app.monitor.delivery_lock:
+        task = asyncio.create_task(app.click(button))
+        await asyncio.wait_for(waiting.wait(), 3)
+        await app.send("/unleader 1", 500)
+        assert app.db.admin_id() is None
+    await task
+    assert app.db.sheet(sheet, "approved") is not None
+
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_name_unreachable_reviewer(app: object) -> None:
+    """Recover undelivered name requests after leadership changes."""
+    from gradebot.messages import messages
+
+    app.db.register(123, "Alpha Beta")
+    await app.send("/name", 123)
+
+    def simulate(bot: object, method: object, **kwargs: object) -> None:
+        """Simulate an unreachable reviewer."""
+        if getattr(method, "chat_id", None) == 999:
+            raise TimeoutError
+
+    app.bot.session.side_effect = simulate
+    await app.send("Beta Gamma", 123)
+    assert app.db.name_request(123)
+    assert app.replies()[-1] == messages.render("replies.name_delivery_failed")
+    app.bot.session.side_effect = None
+    await app.send("/leader 1 124")
+    await app.send("/requests", 124)
+    action = app.last_message_to(124).reply_markup.inline_keyboard[0][0].callback_data
+    await app.click(action, 124)
+    assert app.db.name_request(123) is None

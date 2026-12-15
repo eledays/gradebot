@@ -317,6 +317,7 @@ async def save_workbook(callback: CallbackQuery, ctx: BotContext, state: FSMCont
     if callback.from_user.id != ctx.db.admin_id():
         await callback.answer(messages.render("replies.save_workbook_1"), show_alert=True)
         return
+    term = ctx.db.moderation_scope()
     if await state.get_state() != Dialog.workbook_confirm.state or callback.data.split(":")[1] != data.get(
         "setup_token"
     ):
@@ -324,6 +325,9 @@ async def save_workbook(callback: CallbackQuery, ctx: BotContext, state: FSMCont
         return
     try:
         async with ctx.monitor.lock:
+            if callback.from_user.id != ctx.db.admin_id() or term != ctx.db.moderation_scope():
+                await callback.answer(messages.render("replies.stale_action"), show_alert=True)
+                return
             ctx.db.save_workbook(cast(WorkbookDraft, data), callback.from_user.id)
     except (DuplicateTitleError, sqlite3.IntegrityError, SheetError) as exc:
         await callback.answer(messages.render("replies.save_workbook_3"), show_alert=True)

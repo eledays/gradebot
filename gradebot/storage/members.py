@@ -4,6 +4,7 @@ import time
 from collections.abc import Iterable
 from contextlib import nullcontext
 
+from ..birthdays import name_key
 from ..logging_setup import audit
 from .connection import Connection
 
@@ -154,11 +155,15 @@ class MemberStore(Connection):
     def _save_name(self, user_id: int, name: str) -> None:
         """Upsert an active name and invalidate stale grade state."""
         old = self.conn.execute("SELECT name FROM users WHERE telegram_id=?", (user_id,)).fetchone()
+        if old and old[0] != name:
+            self.preserve_birthday_privacy(user_id)
         self.conn.execute(
             "INSERT INTO users(telegram_id,name) VALUES(?,?) "
             "ON CONFLICT(telegram_id) DO UPDATE SET name=excluded.name",
             (user_id, name),
         )
+        if (not old or old[0] != name) and self.birthday_suppressed(name_key(name)):
+            self.conn.execute("UPDATE users SET birthday_public=0 WHERE telegram_id=?", (user_id,))
         if old and old[0] != name:
             self._discard_pending_birthdays()
             self.conn.execute(
@@ -177,6 +182,7 @@ class MemberStore(Connection):
     def revoke(self, user_id: int) -> bool:
         """Remove a member, their active state, and queued messages."""
         with nullcontext() if self.conn.in_transaction else self.conn:
+            self.preserve_birthday_privacy(user_id)
             result = self.conn.execute("DELETE FROM members WHERE id=?", (user_id,))
             self.conn.execute("DELETE FROM users WHERE telegram_id=?", (user_id,))
             self.conn.execute("DELETE FROM views WHERE owner=?", (user_id,))
@@ -200,6 +206,7 @@ class MemberStore(Connection):
             if user is None or user["telegram_id"] == self.admin_id():
                 return False
             telegram_id = int(user["telegram_id"])
+            self.preserve_birthday_privacy(telegram_id)
             # A queued proposal embeds the proposer ID in rendered HTML; remove its view too.
             proposal_views = self.conn.execute(
                 "SELECT view_id FROM outbox WHERE kind='proposal' AND "
@@ -267,6 +274,13 @@ class MemberStore(Connection):
         """Return a member's registered name, if present."""
         rows = self.all("SELECT name FROM members WHERE id=?", (user_id,))
         return str(rows[0]["name"]) if rows else None
+
+    def pending_names(self) -> list[sqlite3.Row]:
+        """Return current requests with live requester details for a replacement reviewer."""
+        return self.all(
+            "SELECT r.user_id,r.name,r.decision_token,m.username,m.name AS old_name "
+            "FROM name_requests r JOIN members m ON m.id=r.user_id ORDER BY r.created_at"
+        )
 
     def name_request(self, user_id: int) -> str | None:
         """Return the requested replacement name, if present."""

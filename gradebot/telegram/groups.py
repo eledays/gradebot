@@ -10,9 +10,10 @@ from ..db import Database
 from ..groups import Groups
 from ..messages import messages
 from ..monitor import GroupMonitors
+from ..presentation import MODERATION_ACTIONS
 from ..sheets import valid_name
 from . import guide
-from .access import approve_name
+from .access import approve_name, name_requests
 from .context import BotContext
 from .middleware import AccessMiddleware
 
@@ -131,7 +132,7 @@ class GroupDispatch:
         self.monitors = monitors
         self.context = context
         self.contexts: dict[Database, BotContext] = {}
-        self.bindings: dict[int, tuple[Database, bool]] = {}
+        self.bindings: dict[int, tuple[Database, str]] = {}
 
     async def __call__(
         self, handler: Callable[..., Awaitable[Any]], event: Message | CallbackQuery, data: dict[str, Any]
@@ -150,6 +151,8 @@ class GroupDispatch:
                 await respond(event, lines, directory=command.partition("@")[0].lower() == "/groups")
                 return
         invitation = payload.strip() if private and command == "/start" else ""
+        if private and command == "/start" and not invitation.startswith("mcp_"):
+            self.groups.clear_drafts(user)
         db = self.groups.resolve(user, invitation)
         if (
             invitation
@@ -165,6 +168,9 @@ class GroupDispatch:
             )
             return
         global_admin = user in self.groups.root.global_ids()
+        if global_admin and private and command == "/requests":
+            await name_requests(event, self.context_for(db))
+            return
         if global_admin and private and command in ("/help", "/start") and not db.authorized(user):
             if command == "/help" or not payload:
                 await guide.show(event, self.context_for(db))
@@ -191,7 +197,14 @@ class GroupDispatch:
                 if str(store.admin_id()) == target and target != str(user):
                     await approve_name(event, self.context_for(store), global_review=True)
                     return
-        binding = (db, user == db.admin_id())
+        scope = db.moderation_scope() if user == db.admin_id() else ""
+        if isinstance(event, CallbackQuery) and (event.data or "").startswith(MODERATION_ACTIONS):
+            action, _, term = event.data.rpartition(":")
+            if not scope or term != scope:
+                await event.answer(messages.render("replies.stale_moderation"), show_alert=True)
+                return
+            event = event.model_copy(update={"data": action})
+        binding = (db, scope)
         if self.bindings.get(user, binding) != binding:
             await data["state"].clear()
             data["raw_state"] = None

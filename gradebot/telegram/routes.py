@@ -95,11 +95,12 @@ def create_router(
         preferences.change_setting, F.data.in_({"settings:grades", "settings:public", "settings:greeting"})
     )
     router.message.register(access.start, CommandStart())
-    router.message.register(access.admin_name, Dialog.admin_name, F.text, ~F.text.startswith("/"))
-    router.message.register(access.join_name, access.has_join_draft, F.text, ~F.text.startswith("/"))
+    router.message.register(access.admin_name, Dialog.admin_name, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels))
+    router.message.register(access.join_name, access.has_join_draft, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels))
     router.message.register(access.cancel, Command("cancel"))
     router.message.register(access.name_command, Command("name"))
-    router.message.register(access.requested_name, Dialog.requested_name, F.text, ~F.text.startswith("/"))
+    router.message.register(access.name_requests, Command("requests"))
+    router.message.register(access.requested_name, Dialog.requested_name, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels))
     router.callback_query.register(access.approve_name, F.data.regexp("^name_(approve|reject):[0-9]+(:[a-f0-9]{24})?$"))
     router.message.register(grades.grades, Command("grades"))
     router.message.register(grades.grades, F.text == messages.render("menu.grades"))
@@ -147,7 +148,7 @@ def create_router(
     router.message.register(members.rename_member, Command("rename"))
     router.message.register(members.revoke, Command("revoke"))
     router.message.register(members.revoke, F.text == messages.render("menu.revoke"))
-    router.message.register(members.revoke_id, Dialog.revoke, F.text, ~F.text.startswith("/"))
+    router.message.register(members.revoke_id, Dialog.revoke, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels))
     router.callback_query.register(
         removal.confirm, F.data.regexp("^(remove|remove_table|revoke|dismiss):[a-f0-9]{16}$")
     )
@@ -179,9 +180,9 @@ def create_router(
     )
     router.callback_query.register(workbooks.save_workbook, F.data.regexp("^worksave:[a-f0-9]{16}$"))
     router.callback_query.register(workbooks.configure_proposal, F.data.regexp("^configure:\\d+$"))
-    router.message.register(workbooks.save_title, Dialog.title, F.text, ~F.text.startswith("/"))
-    router.message.register(workbooks.save_link, Dialog.link, F.text, ~F.text.startswith("/"))
-    router.message.register(removal.remove_id, Dialog.remove, F.text, ~F.text.startswith("/"))
+    router.message.register(workbooks.save_title, Dialog.title, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels))
+    router.message.register(workbooks.save_link, Dialog.link, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels))
+    router.message.register(removal.remove_id, Dialog.remove, F.text, ~F.text.startswith("/"), ~F.text.in_(menu_labels))
     router.message.register(
         removal.remove_table_id,
         Dialog.remove_table_id,

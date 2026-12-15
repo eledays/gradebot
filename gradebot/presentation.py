@@ -92,6 +92,19 @@ def keyboard(view_id: str, page: int, total: int,
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
+MODERATION_ACTIONS = ("approve:", "reject:", "configure:", "ptabs:", "ppage:")
+
+
+def scope_keyboard(markup: InlineKeyboardMarkup | None, scope: str) -> InlineKeyboardMarkup | None:
+    """Scope only numeric moderation callbacks, leaving paginated views unchanged."""
+    if markup and scope:
+        for row in markup.inline_keyboard:
+            for button in row:
+                if (button.callback_data or "").startswith(MODERATION_ACTIONS):
+                    button.callback_data = f"{button.callback_data}:{scope}"
+    return markup
+
+
 def view_markup(db: Database, view_id: str, page: int = 0) -> InlineKeyboardMarkup | None:
     """Load a view keyboard while hiding obsolete moderation actions."""
     row = db.view(view_id)
@@ -109,7 +122,8 @@ def view_markup(db: Database, view_id: str, page: int = 0) -> InlineKeyboardMark
         ]
         for buttons in actions
     ]
-    return keyboard(view_id, page, len(json.loads(row["pages"])), [buttons for buttons in actions if buttons])
+    markup = keyboard(view_id, page, len(json.loads(row["pages"])), [buttons for buttons in actions if buttons])
+    return scope_keyboard(markup, db.moderation_scope())
 
 
 async def send_view(message: Message, db: Database, lines: Sequence[str], *, admin: bool = False,

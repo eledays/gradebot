@@ -47,6 +47,7 @@ async def confirm(callback: CallbackQuery, ctx: BotContext, state: FSMContext) -
     if callback.from_user.id != ctx.db.admin_id():
         await callback.answer(messages.render("replies.confirm_1"), show_alert=True)
         return
+    term = ctx.db.moderation_scope()
     action, token = callback.data.split(":")
     data = await state.get_data()
     states = {
@@ -67,6 +68,9 @@ async def confirm(callback: CallbackQuery, ctx: BotContext, state: FSMContext) -
         # Finish any in-flight delivery before removing data referenced by queued grade messages.
         async with ctx.monitor.delivery_lock:
             async with ctx.monitor.lock:
+                if callback.from_user.id != ctx.db.admin_id() or term != ctx.db.moderation_scope():
+                    await callback.answer(messages.render("replies.stale_action"), show_alert=True)
+                    return
                 if action == "remove":
                     removed = ctx.db.remove_approved_sheet(data["sheet_id"])
                     result = messages.render(

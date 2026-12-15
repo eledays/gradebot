@@ -10,6 +10,7 @@ from aiogram.types import (
 
 from ..logging_setup import audit
 from ..messages import messages
+from ..presentation import scope_keyboard
 from . import workbooks
 from .context import BotContext
 from .tab_picker import proposal_picker, tab_page_count
@@ -20,6 +21,7 @@ async def moderate(callback: CallbackQuery, ctx: BotContext, state: FSMContext) 
     if callback.from_user.id != ctx.db.admin_id():
         await callback.answer(messages.render("replies.moderate_1"), show_alert=True)
         return
+    term = ctx.db.moderation_scope()
     action, sheet_id = callback.data.split(":")
     sheet = ctx.db.sheet(int(sheet_id), "pending")
     if sheet is None:
@@ -41,7 +43,7 @@ async def moderate(callback: CallbackQuery, ctx: BotContext, state: FSMContext) 
                 await callback.message.answer(messages.render("replies.moderate_5"))
             return
     async with ctx.monitor.lock:
-        if callback.from_user.id != ctx.db.admin_id():
+        if callback.from_user.id != ctx.db.admin_id() or term != ctx.db.moderation_scope():
             if isinstance(callback.message, Message):
                 await callback.message.answer(messages.render("replies.moderate_6"))
             return
@@ -66,7 +68,12 @@ async def moderate(callback: CallbackQuery, ctx: BotContext, state: FSMContext) 
             [
                 button
                 for button in buttons
-                if button.callback_data not in (f"approve:{sheet_id}", f"reject:{sheet_id}")
+                if not (
+                    button.callback_data
+                    and button.callback_data.split(":")[0]
+                    in {"approve", "reject", "configure", "ptabs", "ppage"}
+                    and button.callback_data.split(":")[1] == sheet_id
+                )
             ]
             for buttons in callback.message.reply_markup.inline_keyboard
         ]
@@ -81,6 +88,7 @@ async def proposal_select(callback: CallbackQuery, ctx: BotContext) -> None:
     if callback.from_user.id != ctx.db.admin_id():
         await callback.answer(messages.render("replies.proposal_select_1"), show_alert=True)
         return
+    term = ctx.db.moderation_scope()
     action, identifier, value = callback.data.split(":")
     options = ctx.db.parser_options(int(identifier), "pending")
     if options is None:
@@ -112,6 +120,8 @@ async def proposal_select(callback: CallbackQuery, ctx: BotContext) -> None:
         await ctx.with_selection_icon(
             callback.bot,
             lambda icon: callback.message.edit_reply_markup(
-                reply_markup=proposal_picker(identifier, data, page, check_emoji_id=icon)
+                reply_markup=scope_keyboard(
+                    proposal_picker(identifier, data, page, check_emoji_id=icon), term
+                )
             ),
         )
