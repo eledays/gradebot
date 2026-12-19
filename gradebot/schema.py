@@ -14,7 +14,7 @@ from .structure import (
     workbook_url,
 )
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 def initialize_database(conn: sqlite3.Connection) -> None:
@@ -139,6 +139,14 @@ def initialize_database(conn: sqlite3.Connection) -> None:
             conn.execute("UPDATE name_requests SET decision_token=lower(hex(randomblob(12))) "
                          "WHERE decision_token IS NULL")
             conn.execute("PRAGMA user_version=9")
+    if version < 10:
+        with conn:
+            conn.execute("BEGIN")
+            conn.execute("CREATE TABLE IF NOT EXISTS bot_transitions(target INTEGER PRIMARY KEY, "
+                         "source INTEGER NOT NULL, deadline REAL NOT NULL)")
+            conn.execute("CREATE TABLE IF NOT EXISTS bot_routes(target INTEGER REFERENCES bot_transitions(target), "
+                         "user_id INTEGER NOT NULL, status TEXT NOT NULL, PRIMARY KEY(target,user_id))")
+            conn.execute("PRAGMA user_version=10")
     # Migrate CSV URLs without producing duplicate logical sheets.
     with conn:
         conn.execute("CREATE INDEX IF NOT EXISTS sheets_workbook_status ON sheets(workbook_id,status)")

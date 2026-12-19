@@ -18,6 +18,7 @@ from .telegram.ui import given_name as given_name
 from .telegram.ui import help_message as help_message
 from .telegram.ui import menu as menu
 from .telegram.ui import registration_summary as registration_summary
+from .transition import Transition
 
 
 async def run_bot(
@@ -27,6 +28,7 @@ async def run_bot(
     contact_username: str = "",
     proxy_url: str | None = None,
     *,
+    new_token: str | None = None,
     mcp_config: McpConfig | None = None,
 ) -> None:
     """Run polling, cache refresh, delivery and optional MCP on the same database owner."""
@@ -38,9 +40,19 @@ async def run_bot(
         contextlib.AsyncExitStack() as stack,
     ):
         groups = stack.enter_context(contextlib.closing(Groups(db)))
+        transition = None
+        if new_token:
+            destination = Bot(token=new_token, session=telegram)
+            if destination.id == bot.id:
+                raise ValueError("Two distinct Telegram bots are required")
+            identity = await destination.me()
+            if not identity.username:
+                raise ValueError("Missing destination username")
+            transition = Transition(groups, bot, destination, identity.username)
+            telegram.middleware(transition.route)
+            bot = destination
         monitor = Monitor(db, session, bot, interval)
         monitors = GroupMonitors(monitor)
-        dispatcher = Dispatcher(storage=MemoryStorage(), events_isolation=SimpleEventIsolation())
         mcp_oauth = None
         web = contextlib.nullcontext()
         if mcp_config is not None:
@@ -49,18 +61,43 @@ async def run_bot(
             identity = await bot.me()
             mcp_oauth = McpOAuth(db, mcp_config, identity.username or "", groups)
             web = serve_mcp(mcp_oauth, interval)
-        dispatcher.include_router(
-            create_router(
-                db, monitor, contact_username, mcp_oauth=mcp_oauth, groups=groups, monitors=monitors
+
+        def make_dispatcher() -> Dispatcher:
+            """Keep dialog state and polling lifetimes independent for each bot."""
+            dispatcher = Dispatcher(storage=MemoryStorage(), events_isolation=SimpleEventIsolation())
+            if transition:
+                dispatcher.message.outer_middleware(transition.guard)
+                dispatcher.callback_query.outer_middleware(transition.guard)
+            dispatcher.include_router(
+                create_router(
+                    db, monitor, contact_username, mcp_oauth=mcp_oauth, groups=groups, monitors=monitors
+                )
             )
-        )
+            return dispatcher
+
+        dispatcher = make_dispatcher()
+
+        async def poll() -> None:
+            """Let only the destination own signals and keep the shared session open."""
+            async with asyncio.TaskGroup() as tasks:
+                legacy = None
+                if transition and transition.active():
+                    legacy = make_dispatcher()
+                    tasks.create_task(transition.run(legacy))
+                try:
+                    await dispatcher.start_polling(bot, close_bot_session=False)
+                finally:
+                    if legacy and transition.active():
+                        with contextlib.suppress(RuntimeError):
+                            await legacy.stop_polling()
+
         async with web as http_task:
             refresh = asyncio.create_task(monitors.run(groups.stores))
             try:
                 if http_task is None:
-                    await dispatcher.start_polling(bot)
+                    await poll()
                 else:
-                    polling = asyncio.create_task(dispatcher.start_polling(bot))
+                    polling = asyncio.create_task(poll())
                     done, _ = await asyncio.wait((polling, http_task), return_when=asyncio.FIRST_COMPLETED)
                     if http_task in done:
                         if not polling.done():

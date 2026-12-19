@@ -13,8 +13,9 @@ from .storage.models import WorkbookRemoval as WorkbookRemoval
 from .storage.models import WorkbookTab as WorkbookTab
 from .storage.models import normalized_title as normalized_title
 from .storage.notifications import NotificationStore
+from .storage.transition import TransitionStore
 from .storage.workbooks import WorkbookStore
 
 
-class Database(GroupStore, MemberStore, WorkbookStore, BirthdayStore, NotificationStore, McpStore):
+class Database(GroupStore, MemberStore, WorkbookStore, BirthdayStore, NotificationStore, McpStore, TransitionStore):
     """Application database with all feature operations on one connection."""

@@ -97,13 +97,15 @@ def _main() -> None:
                         parser.error(str(exc))
                     from .bot import run_bot
 
-                    mcp_options = {}
+                    run_options = {}
+                    if new_token := os.getenv("NEW_BOT_TOKEN", "").strip():
+                        run_options["new_token"] = new_token
                     mcp_origin = os.getenv("MCP_PUBLIC_ORIGIN", "").strip()
                     if mcp_origin:
                         from .mcp_auth import McpConfig
 
                         try:
-                            mcp_options["mcp_config"] = McpConfig.parse(
+                            run_options["mcp_config"] = McpConfig.parse(
                                 mcp_origin, os.getenv("MCP_PORT", "8090"), os.getenv("MCP_CLIENTS", ""),
                                 bind_host=os.getenv("MCP_BIND_HOST", "127.0.0.1"),
                             )
@@ -118,7 +120,7 @@ def _main() -> None:
                                 args.interval,
                                 os.getenv("CONTACT_USERNAME", ""),
                                 proxy_url=proxy_url,
-                                **mcp_options,
+                                **run_options,
                             )
                         )
                     finally:
