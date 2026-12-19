@@ -39,10 +39,11 @@ def create_router(
     mcp_oauth: McpOAuth | None = None,
     groups: Groups | None = None,
     monitors: GroupMonitors | None = None,
+    migration_enabled: bool = False,
 ) -> Router:
     """Register Telegram handlers for access, grades, and administration."""
     router = Router()
-    context = BotContext(db, monitor, contact_username, mcp_oauth)
+    context = BotContext(db, monitor, contact_username, mcp_oauth, migration_enabled=migration_enabled)
     if groups is not None and monitors is not None:
         guard = GroupDispatch(groups, monitors, context)
     else:

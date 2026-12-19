@@ -70,7 +70,8 @@ async def run_bot(
                 dispatcher.callback_query.outer_middleware(transition.guard)
             dispatcher.include_router(
                 create_router(
-                    db, monitor, contact_username, mcp_oauth=mcp_oauth, groups=groups, monitors=monitors
+                    db, monitor, contact_username, mcp_oauth=mcp_oauth, groups=groups, monitors=monitors,
+                    migration_enabled=transition is not None,
                 )
             )
             return dispatcher

@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -563,8 +564,14 @@ async def test_guide_navigation_and_live_roles(app) -> None:
     assert len(home.text.splitlines()) <= 14
     assert "/add" not in home.text and "/leader" not in home.text
     assert {b.callback_data for row in home.reply_markup.inline_keyboard for b in row} == {
-        "guide:profile", "guide:students", "guide:sheets", "guide:flow"
+        "guide:profile", "guide:students", "guide:sheets", "guide:flow", "guide:commands"
     }
+    await app.click("guide:commands")
+    commands = app.replies()[-1]
+    assert "/leader" in commands and "/invite" in commands and "/subject" in commands
+    assert "/migration" not in commands and "/mcp" not in commands
+    await app.click("guide:home")
+    assert app.replies()[-1] == home.text
     await app.click("guide:students")
     assert "/invite" in app.replies()[-1] and "/remove" not in app.replies()[-1]
     await app.click("guide:home")
@@ -572,6 +579,9 @@ async def test_guide_navigation_and_live_roles(app) -> None:
     await app.confirmed("/global 501")
     await app.send("/help", 501)
     assert "/groups" in app.replies()[-1] and "/grades" not in app.replies()[-1]
+    await app.click("guide:commands", 501)
+    commands = app.replies()[-1]
+    assert "/leader" in commands and "/invite" not in commands and "/grades" not in commands
     await app.click("guide:roles", 501)
     assert "/leader" in app.replies()[-1] and "/edituser" not in app.replies()[-1]
     await app.send("/groups", 501)
@@ -587,6 +597,8 @@ async def test_guide_navigation_and_live_roles(app) -> None:
     await app.send("Главное меню", 502)
     assert len(app.bot.session.await_args.args[1].reply_markup.keyboard) == 4
     await app.confirmed("/unleader 1", 501)
+    await app.click("guide:commands", 502)
+    assert app.bot.session.await_args.args[1].show_alert
     await app.click("guide:sheets", 502)
     assert app.bot.session.await_args.args[1].show_alert
     await app.send("/name", 502)
@@ -834,3 +846,28 @@ async def test_group_status_and_search(app: object) -> None:
     assert "Alpha Beta" not in app.replies()[-1]
     await app.click("directory:status:0", 124)
     assert app.bot.session.await_args.args[1].show_alert
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_all_commands_by_role(app: object) -> None:
+    """Cover optional commands, the Telegram size limit and a group-only leader."""
+    from gradebot.telegram.context import BotContext
+    from gradebot.telegram.guide import page
+
+    ctx = BotContext(app.db, app.monitor, "", AsyncMock(), groups=app.groups, migration_enabled=True)
+    text, keyboard = page(ctx, 999, "commands")
+    assert len(text) < 4096
+    assert keyboard.inline_keyboard[0][0].callback_data == "guide:home"
+    assert set(re.findall(r"(?<!<)/([a-z]+)", text)) == set(
+        "start help cancel requests grades subject tables name settings notifications birthday "
+        "upcoming suggest layout invite invites members rename revoke birthdays pending add addtab "
+        "columns refresh remove removetable groups status newgroup groupname leader unleader "
+        "global unglobal users edituser dropuser blockuser unblock migration mcp connections".split()
+    )
+    app.db.set_global(501, True)
+    app.db.set_global(999, False)
+    text, _ = page(ctx, 999, "commands")
+    assert "/addtab" in text and "/groups" not in text and "/migration" not in text
+    app.db.register(502, "Test User")
+    _, keyboard = page(ctx, 502, "home")
+    assert all(b.callback_data != "guide:commands" for row in keyboard.inline_keyboard for b in row)
+    assert page(ctx, 502, "commands") is None

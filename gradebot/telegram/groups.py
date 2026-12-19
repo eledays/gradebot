@@ -268,6 +268,7 @@ class GroupDispatch:
         """Resolve group-local services and contact details."""
         if db not in self.contexts:
             self.contexts[db] = BotContext(
-                db, self.monitors.get(db), "", self.context.mcp_oauth, groups=self.groups
+                db, self.monitors.get(db), "", self.context.mcp_oauth, groups=self.groups,
+                migration_enabled=self.context.migration_enabled,
             )
         return self.contexts[db]

@@ -28,18 +28,36 @@ def page(ctx: BotContext, user: int, topic: str) -> tuple[str, InlineKeyboardMar
     """Recheck roles on every click, including after a change of group."""
     member = ctx.db.authorized(user)
     global_admin = bool(ctx.groups and user in ctx.groups.root.global_ids())
+    leader = member and user == ctx.db.admin_id()
+    if topic == "commands" and (leader or global_admin):
+        sections = ["help.commands"]
+        if member:
+            sections.append("help.member_commands")
+            if ctx.mcp_oauth:
+                sections.append("mcp.help")
+        if leader:
+            sections.append("help.leader_commands")
+        if global_admin:
+            sections.append("help.global_commands")
+            if ctx.migration_enabled:
+                sections.append("help.migration_command")
+        return "\n\n".join(messages.render(key) for key in sections), links(("home",))
     if topic == "home" and member:
         rows = [("profile",)]
-        if user == ctx.db.admin_id():
+        if leader:
             rows.append(("students", "sheets"))
         if global_admin:
             rows.append(("flow",))
+        if leader or global_admin:
+            rows.append(("commands",))
         return ctx.help_text(user), links(*rows)
     if global_admin:
         if topic in ("home", "flow"):
             rows = [("roles", "accounts")]
             if member:
                 rows.append(("home",))
+            else:
+                rows.append(("commands",))
             return messages.render("help.flow"), links(*rows)
         if topic in ("roles", "accounts"):
             return messages.render(f"help.{topic}"), links(("flow",), back=True)
@@ -48,7 +66,7 @@ def page(ctx: BotContext, user: int, topic: str) -> tuple[str, InlineKeyboardMar
         if ctx.mcp_oauth:
             text += "\n\n" + messages.render("mcp.help")
         return text, links(("home",))
-    if member and user == ctx.db.admin_id() and topic in ("students", "sheets"):
+    if leader and topic in ("students", "sheets"):
         return messages.render(f"help.{topic}"), links(("home",))
     return None
 

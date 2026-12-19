@@ -32,6 +32,7 @@ class BotContext:
     check_emoji_id: str | None = None
     check_emoji_checked: bool = False
     check_emoji_usable: bool = True
+    migration_enabled: bool = False
 
     async def selected_check(self, bot: Bot) -> str | None:
         """Resolve ✅ from TgAndroidIcons once, using Unicode if unavailable."""
