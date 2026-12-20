@@ -317,7 +317,11 @@ async def select_tabs(callback: CallbackQuery, ctx: BotContext, state: FSMContex
             await callback.answer(messages.render("replies.select_tabs_5"))
             return
         selected.symmetric_difference_update({index})
-    await state.update_data(selected=sorted(selected))
+    # Only explicit deselections opt out of future automatic additions.
+    excluded = set(data.get("excluded_urls", []))
+    excluded.update(data["tabs"][i]["url"] for i in set(data["selected"]) - selected)
+    excluded.difference_update(data["tabs"][i]["url"] for i in selected)
+    await state.update_data(selected=sorted(selected), excluded_urls=sorted(excluded))
     await callback.answer()
     if isinstance(callback.message, Message):
         data = await state.get_data()
@@ -332,7 +336,10 @@ async def select_tabs(callback: CallbackQuery, ctx: BotContext, state: FSMContex
 async def skip_current(ctx: BotContext, message: Message, state: FSMContext) -> None:
     """Skip the current workbook tab."""
     data = await state.get_data()
-    await state.update_data(selected=[i for i in data["selected"] if i != data["current_index"]])
+    await state.update_data(
+        selected=[i for i in data["selected"] if i != data["current_index"]],
+        excluded_urls=[*data.get("excluded_urls", []), data["tabs"][data["current_index"]]["url"]],
+    )
     if not (await state.get_data())["selected"]:
         await state.clear()
         await message.answer(messages.render("replies.skip_current_1"))

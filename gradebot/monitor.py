@@ -16,6 +16,7 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import LinkPreviewOptions
 
+from .autosetup import Roster
 from .db import Database
 from .logging_setup import audit
 from .messages import messages
@@ -36,6 +37,7 @@ from .structure import (
     workbook_changes,
     workbook_url,
 )
+from .tab_discovery import apply_observations, inspect_tabs
 from .workbook_cache import Tabs, WorkbookCache
 from .xlsx import Export, download_export
 
@@ -142,6 +144,7 @@ class RefreshBatch:
         self.limit = limit or asyncio.Semaphore(4)
         self.tabs: dict[str, dict[str, str]] = {}
         self.catalog: dict[str, Tabs] = {}
+        self.exports: dict[str, Export] = {}
         self.indexes: dict[int, IndexedSheetLookup] = {}
 
     def lookup(self, sheet: Sheet) -> IndexedSheetLookup:
@@ -186,6 +189,7 @@ class RefreshBatch:
 
             try:
                 book = await self.once(("xlsx", base), fresh_export)
+                self.exports[base] = book
                 rows = book.sheets.get(name)
             except (SheetError, aiohttp.ClientError, TimeoutError):
                 pass
@@ -425,9 +429,28 @@ class Monitor:
                     continue
                 failed.append(sheet["title"])
                 audit("cache_refresh_failed", level=logging.WARNING, sheet_id=sheet["id"], error=exc)
+        # Only the file is shared between groups. Name matching runs outside the write transaction.
+        observations = {}
+        roster_names = [row["name"] for row in self.db.member_rows()]
+        if batch and batch.exports:
+            roster = Roster(roster_names)
+            parents = {workbook_url(sheet["url"]): sheet["workbook_id"] for sheet in sheets}
+            tracked = {sheet["url"] for sheet in sheets}
+            for url, tabs in workbooks:
+                book = batch.exports.get(url)
+                if not book or not any(tab["url"] not in tracked for tab in grade_tabs(tabs)):
+                    continue
+                parent = parents[url]
+                excluded = {key for key, state in self.db.tab_states(parent).items() if state == "excluded"}
+                observations[url] = (parent, await asyncio.to_thread(
+                    inspect_tabs, roster, tabs, book, tracked | excluded
+                ))
         async with self.lock:
             with self.db.conn:
                 structure_notifications = 0
+                attached = 0
+                if observations and roster_names != [row["name"] for row in self.db.member_rows()]:
+                    observations.clear()
                 active = {sheet["id"]: sheet for sheet in self.db.all(
                     "SELECT * FROM sheets WHERE status='approved'")}
                 bases = {workbook_url(sheet["url"]) for sheet in active.values()}
@@ -438,8 +461,18 @@ class Monitor:
                     if url not in bases:
                         continue
                     previous = self.db.all("SELECT tabs FROM workbook_watch WHERE url=?", (url,))
-                    if previous:
-                        changes = workbook_changes(json.loads(previous[0]["tabs"]), tabs)
+                    old_tabs = json.loads(previous[0]["tabs"]) if previous else None
+                    handled = set()
+                    if url in observations:
+                        parent, candidates = observations[url]
+                        if candidates:
+                            known = {tab["url"] for tab in old_tabs} if old_tabs is not None else None
+                            handled, added = apply_observations(self.db, parent, candidates, known)
+                            structure_notifications += len(handled)
+                            attached += added
+                    if old_tabs is not None:
+                        changes = workbook_changes([tab for tab in old_tabs if tab["url"] not in handled],
+                                                   [tab for tab in tabs if tab["url"] not in handled])
                         if changes and self.db.admin_id() is not None:
                             self.db.queue(self.db.admin_id(), [bold("Изменились листы Google-таблицы"),
                                           table_link("Открыть таблицу", url + "/edit"), *changes,
@@ -544,7 +577,7 @@ class Monitor:
         # must not keep the shared CSV batch alive or hold the refresh lock.
         if self.pacer is None:
             await self.deliver()
-        return {"updated": len(fetched_by_id), "failed": failed, "notifications": notifications,
+        return {"updated": len(fetched_by_id) + attached, "failed": failed, "notifications": notifications,
                 "structure_notifications": structure_notifications}
 
     async def deliver(self) -> None:

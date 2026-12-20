@@ -111,7 +111,11 @@ async def preview(message: Message, ctx: BotContext, state: FSMContext, title: s
     token = secrets.token_hex(8)
     await state.update_data(title=title, selected=[item["index"] for item in configured],
                             configured=configured, setup_token=token, tab_page=0, review=review,
-                            suggestions=[s.layout for s in suggestions])
+                            suggestions=[s.layout for s in suggestions],
+                            waiting_urls=[tab["url"] for tab, suggestion in zip(tabs, suggestions, strict=True)
+                                          if not suggestion.layout and tab["name"] in book.sheets],
+                            excluded_urls=[tab["url"] for tab, suggestion in zip(tabs, suggestions, strict=True)
+                                           if suggestion.layout])
     lines = [messages.render("automatic.summary", title=title, count=len(ready), total=len(data["all_tabs"]))]
     if len(matches) == 1:
         lines.append(messages.render("automatic.common", matches=next(iter(matches)), members=len(names)))

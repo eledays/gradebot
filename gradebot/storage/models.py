@@ -32,6 +32,8 @@ class WorkbookDraft(TypedDict):
     proposal_id: NotRequired[int]
     extension_source: NotRequired[int]
     all_tabs: NotRequired[list[WorkbookTab]]
+    waiting_urls: NotRequired[list[str]]
+    excluded_urls: NotRequired[list[str]]
 
 
 class ExtensionWorkbook(TypedDict):

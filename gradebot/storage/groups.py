@@ -61,6 +61,7 @@ class GroupStore(Connection):
             self.conn.execute("DELETE FROM views WHERE admin=1")
             # The new leader needs a fresh action on the next unresolved refresh.
             self.conn.execute("DELETE FROM sheet_repairs")
+            self.conn.execute("DELETE FROM tab_tracking WHERE state='offered'")
 
     def health(self, now: float, interval: int) -> sqlite3.Row:
         """Report operational counts only, without identities, links or sheet contents."""

@@ -106,6 +106,8 @@ class WorkbookStore(Connection):
                     tab_name,
                 ),
             )
+            if status == "approved":
+                self.conn.execute("DELETE FROM tab_tracking WHERE workbook_id=? AND url=?", (workbook_id, url))
             if parsed is not None:
                 self.conn.execute(
                     "UPDATE sheets SET parser_options=? WHERE id=?",
@@ -324,6 +326,20 @@ class WorkbookStore(Connection):
             "sheet_ids": [int(row["id"]) for row in sheets],
         }
 
+    def tab_states(self, workbook_id: int) -> dict[str, str]:
+        """Read group-local decisions keyed by stable Google tab URL."""
+        return {row["url"]: row["state"] for row in self.all(
+            "SELECT url,state FROM tab_tracking WHERE workbook_id=?", (workbook_id,)
+        )}
+
+    def set_tab_state(self, workbook_id: int, url: str, state: str) -> None:
+        """Persist a discovery result in the caller's transaction."""
+        self.conn.execute(
+            "INSERT INTO tab_tracking VALUES(?,?,?) ON CONFLICT(workbook_id,url) "
+            "DO UPDATE SET state=excluded.state WHERE tab_tracking.state<>excluded.state",
+            (workbook_id, sheet_url(url), state),
+        )
+
     def remove_approved_sheet(self, sheet_id: int) -> RemovedSheet | None:
         """Remove one approved sheet and report whether its parent became empty."""
         with self.conn:
@@ -332,6 +348,7 @@ class WorkbookStore(Connection):
             sheet = self.approved_sheet_with_workbook(sheet_id)
             if sheet is None:
                 return None
+            self.set_tab_state(sheet["workbook_id"], sheet["url"], "excluded")
             self._prune_grade_notifications([sheet_id])
             self.conn.execute("DELETE FROM sheets WHERE id=? AND status='approved'", (sheet_id,))
             empty = not self.all("SELECT 1 FROM sheets WHERE workbook_id=?", (sheet["workbook_id"],))
@@ -449,6 +466,16 @@ class WorkbookStore(Connection):
                     workbook_id=workbook_id,
                     tab_name=item["tab_name"],
                 )
+            saved = {sheet_url(item["url"]) for item in configured}
+            excluded = set(data.get("excluded_urls", []))
+            waiting = set(data.get("waiting_urls", []))
+            for tab in data["tabs"]:
+                if sheet_url(tab["url"]) in saved or ignored_tab(tab["name"]):
+                    continue
+                if tab["url"] in excluded:
+                    self.set_tab_state(workbook_id, tab["url"], "excluded")
+                elif tab["url"] in waiting:
+                    self.set_tab_state(workbook_id, tab["url"], "waiting")
             all_tabs = data.get("all_tabs", data["tabs"])
             self.remember_workbook(all_tabs[0]["url"], all_tabs, replace=bool(extension))
             self.broadcast_sheets([(item["title"], item["url"]) for item in configured])

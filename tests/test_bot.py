@@ -1413,6 +1413,7 @@ async def test_automatic_link_preview_and_save(dialog_bot, monkeypatch):
     saved = h.db.all("SELECT title,url,parser_options FROM sheets")
     assert len(saved) == 1 and saved[0]["url"] == tabs[0]["url"]
     assert saved[0]["title"] == "Course - A"
+    assert h.db.tab_states(1) == {tabs[1]["url"]: "waiting"}
     assert json.loads(saved[0]["parser_options"])["grade_columns"] == [3]
 
 

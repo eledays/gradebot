@@ -30,8 +30,8 @@ class NotificationStore(Connection):
     def snapshot(
         self, user_id: int, sheet_id: int, grades: dict[str, str], notifications: Sequence[str]
     ) -> None:
-        """Persist grades and queue detected changes."""
-        with self.conn:
+        """Persist grades and queue detected changes within an enclosing scan if present."""
+        with nullcontext() if self.conn.in_transaction else self.conn:
             self.conn.execute(
                 "INSERT INTO snapshots(user_id,sheet_id,grades) "
                 "VALUES((SELECT id FROM users WHERE telegram_id=?),?,?) ON CONFLICT(user_id,sheet_id) "

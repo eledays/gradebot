@@ -113,7 +113,7 @@ def keyboard(view_id: str, page: int, total: int,
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
-MODERATION_ACTIONS = ("repair:", "approve:", "reject:", "configure:", "ptabs:", "ppage:")
+MODERATION_ACTIONS = ("extend:", "repair:", "approve:", "reject:", "configure:", "ptabs:", "ppage:")
 
 
 def scope_keyboard(markup: InlineKeyboardMarkup | None, scope: str) -> InlineKeyboardMarkup | None:
