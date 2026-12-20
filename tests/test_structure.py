@@ -371,3 +371,31 @@ async def test_reparse_problems_from_scratch(setup, monkeypatch) -> None:
     assert json.loads(db.cached_rows(2)) == old
     assert len(db.all("SELECT 1 FROM snapshots WHERE sheet_id=1")) == 2
     assert not db.all("SELECT 1 FROM outbox WHERE kind='grades'")
+
+
+async def test_reparse_survives_scheduled_xlsx_refresh(setup, monkeypatch) -> None:
+    """Reopening an inconsistent XLSX export must not undo a valid CSV reparse."""
+    from gradebot.xlsx import Export
+
+    db, monitor = setup
+    db.register(123, "Alpha Beta")
+    db.register(124, "Gamma Delta")
+    monitor.session = MagicMock()
+    monitor.discover.return_value = tabs("Лист 1")
+    rows = [["ФИО", "Тест"], ["Alpha Beta", "7"], ["Gamma Delta", "3"]]
+    with db.conn:
+        db.stage_repair(1, rows, "a" * 16)
+        db.conn.execute("INSERT INTO sheet_structure VALUES(1,'{}',1)")
+    csv = AsyncMock(return_value=rows)
+    xlsx = AsyncMock(return_value=Export("Синтетическая таблица", {"Лист 1": [["ФИО"], *rows[1:]]}))
+    monkeypatch.setattr("gradebot.monitor.fetch_sheet", csv)
+    monkeypatch.setattr("gradebot.monitor.download_export", xlsx)
+
+    assert (await monitor.reparse_problem_sheets(999))[0][2]
+    result = await monitor.scan(scheduled=True)
+    assert result["updated"] == 1
+    assert result["failed"] == []
+    assert result["structure_notifications"] == result["notifications"] == 0
+    assert db.pending_repair(1) is None
+    assert csv.await_count == 2
+    xlsx.assert_awaited_once()

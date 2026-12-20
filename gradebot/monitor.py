@@ -207,16 +207,16 @@ class RefreshBatch:
         return await self.tasks[key]
 
     async def sheet(self, session: aiohttp.ClientSession, source: sqlite3.Row,
-                    cache: WorkbookCache | None = None) -> Sheet:
+                    cache: WorkbookCache | None = None, *, csv_only: bool = False) -> Sheet:
         """Resolve Google gids via discovery, sharing only the export and identical reads."""
         url = source["url"]
         key = export_url(url)
         base = workbook_url(url)
-        parse_key = (key, source["header_row"], source["name_columns"], source["parser_options"])
+        parse_key = (key, source["header_row"], source["name_columns"], source["parser_options"], csv_only)
         self.keys.setdefault(base, set()).update({("xlsx", base), ("tabs", base), (key,), parse_key})
         name = self.tabs.get(base, {}).get(key)
         rows = None
-        if name:
+        if name and not csv_only:
             async def fresh_export() -> Export:
                 """Always refresh live data, then make it available to new groups."""
                 if cache is None:
@@ -503,6 +503,37 @@ class Monitor:
                 self.next_refresh = (started if batch else time.monotonic()) + self.interval
                 self.schedule_changed.set()
 
+    async def read_refresh_rows(self, batch: RefreshBatch, sheet: sqlite3.Row) -> tuple[list[list[str]], Sheet | None]:
+        """Check the original CSV layout before treating an XLSX difference as a change."""
+        try:
+            parsed = await batch.sheet(self.session, sheet, self.workbook_cache)
+            rows = parsed.rows
+        except SheetError as exc:
+            if not hasattr(exc, "rows"):
+                raise
+            rows, parsed = exc.rows, None
+
+        base = workbook_url(sheet["url"])
+        name = batch.tabs.get(base, {}).get(export_url(sheet["url"]))
+        book = batch.exports.get(base)
+        if book is None or name not in book.sheets:
+            return rows, parsed
+        cached = self.db.cached_rows(sheet["id"])
+        if not cached:
+            return rows, parsed
+        header = sheet["header_row"]
+        start = json.loads(sheet["parser_options"]).get("header_start")
+        baseline = header_signature(json.loads(cached), header, start)
+        if parsed is not None and header_signature(rows, header, start) == baseline:
+            return rows, parsed
+        try:
+            csv_sheet = await batch.sheet(self.session, sheet, csv_only=True)
+        except (SheetError, aiohttp.ClientError, TimeoutError, UnicodeError):
+            return rows, parsed
+        if header_signature(csv_sheet.rows, header, start) == baseline:
+            return csv_sheet.rows, csv_sheet
+        return rows, parsed
+
     async def _scan(self, batch: RefreshBatch | None = None) -> ScanResult:
         """Fetch all sheets and update persistent state under the monitor lock."""
         failed, structures, workbooks = [], [], []
@@ -539,9 +570,12 @@ class Monitor:
             if sheet["id"] in ignored:
                 continue
             try:
-                parsed = (await batch.sheet(self.session, sheet, self.workbook_cache)
-                          if batch else await self.fetch(sheet))
-                structures.append((sheet["id"], parsed.rows, parsed))
+                if batch:
+                    rows, parsed = await self.read_refresh_rows(batch, sheet)
+                else:
+                    parsed = await self.fetch(sheet)
+                    rows = parsed.rows
+                structures.append((sheet["id"], rows, parsed))
             except Exception as exc:
                 if hasattr(exc, "rows"):
                     structures.append((sheet["id"], exc.rows, None))
