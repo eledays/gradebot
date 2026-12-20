@@ -71,7 +71,7 @@ class BotContext:
         timestamp = self.db.latest_cache_timestamp()
         text = help_message(
             self.monitor.interval if self.monitor else 60,
-            self.contact_username,
+            "" if self.groups else self.contact_username,
             name=name,
             fetched_at=timestamp,
         )

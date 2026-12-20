@@ -871,3 +871,22 @@ async def test_all_commands_by_role(app: object) -> None:
     _, keyboard = page(ctx, 502, "home")
     assert all(b.callback_data != "guide:commands" for row in keyboard.inline_keyboard for b in row)
     assert page(ctx, 502, "commands") is None
+
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+@pytest.mark.parametrize(("argument", "duration"), [("", "24 часа"), (" 21", "21 час"), (" 114", "114 часов")])
+async def test_forwardable_invitation(app, argument: str, duration: str) -> None:
+    """Send the same active link in the group announcement and the leader's instructions."""
+    app.bot.get_me = AsyncMock(return_value=SimpleNamespace(username="demo_bot"))
+    await app.send("/invite" + argument)
+    announcement, note = app.replies()
+    assert announcement.startswith("<b>gradebot — бот")
+    assert announcement.endswith("@group_admin")
+    assert "<i>(если староста добавит даты рождения)</i>" in announcement
+    link = note.split()[-1]
+    assert link.startswith("https://t.me/demo_bot?start=")
+    assert app.db.invitation_valid(link.split("?start=")[1])
+    assert f"<b>Ссылка:</b> {link}" in announcement
+    assert note.startswith(f"Ссылка действует {duration}.")
+    assert all(call.args[1].parse_mode == "HTML" and call.args[1].link_preview_options.is_disabled
+               for call in app.bot.session.await_args_list if hasattr(call.args[1], "text"))

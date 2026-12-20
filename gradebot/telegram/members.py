@@ -7,6 +7,7 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    LinkPreviewOptions,
     Message,
 )
 
@@ -57,16 +58,25 @@ async def invite(message: Message, ctx: BotContext) -> None:
         return
     token = ctx.db.create_invitation(hours * 3600)
 
-    text = messages.render(
-        "groups.invitation",
-        hours=hours,
-        username=username,
-        token=token,
-        reference=ctx.db.invitation_id(token)[:8],
+    link = f"https://t.me/{username}?start={token}"
+    contact = ctx.contact_username.strip().lstrip("@") or messages.render("groups.default_contact")
+    unit = "groups.hour_many"
+    if not 11 <= hours % 100 <= 14:
+        if hours % 10 == 1:
+            unit = "groups.hour_one"
+        elif 2 <= hours % 10 <= 4:
+            unit = "groups.hour_few"
+    preview = LinkPreviewOptions(is_disabled=True)
+    await message.answer(
+        messages.render("groups.invitation", link=link, contact=contact),
+        parse_mode="HTML",
+        link_preview_options=preview,
     )
-    if ctx.groups:
-        text = messages.render("groups.intro", name=ctx.groups.label(ctx.db)) + "\n" + text
-    await message.answer(text, parse_mode="HTML")
+    await message.answer(
+        messages.render("groups.invitation_note", hours=hours, unit=messages.render(unit), link=link),
+        parse_mode="HTML",
+        link_preview_options=preview,
+    )
 
 
 async def invites(message: Message, ctx: BotContext) -> None:
