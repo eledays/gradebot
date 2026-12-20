@@ -1,0 +1,133 @@
+"""Leader-only workbook preview. Nothing is persisted until worksave."""
+
+import asyncio
+import secrets
+
+import aiohttp
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from ..autosetup import Roster
+from ..messages import messages
+from ..presentation import paginate
+from ..sheets import SheetError, discover_sheets, sheet_url
+from ..structure import TITLE_SEPARATOR, workbook_url
+from ..xlsx import Export, download_export
+from .context import BotContext, delete_step, delete_temporary
+from .states import Dialog
+from .tab_picker import sheet_picker
+
+
+async def start_import(message: Message, ctx: BotContext, state: FSMContext) -> None:
+    """Accept a bare link only from the current group leader."""
+    if message.from_user.id != ctx.db.admin_id():
+        await message.answer(messages.render("replies.add_1"))
+        return
+    try:
+        url = sheet_url(message.text.strip())
+    except SheetError as exc:
+        await message.answer(messages.render("replies.link_invalid", reason=str(exc)), parse_mode="HTML")
+        return
+    await state.clear()
+    if any(workbook_url(w["url"]) == workbook_url(url) for w in ctx.db.extension_workbooks()):
+        await message.answer(messages.render("automatic.existing"))
+        return
+    await state.update_data(url=url, direct=True, header=1, columns=(1,))
+    busy = await message.answer(messages.render("replies.busy"))
+    try:
+        session = ctx.monitor.session
+        tabs = await discover_sheets(session, url)
+        book = await download_export(session, url)
+    except (SheetError, aiohttp.ClientError, TimeoutError, UnicodeError):
+        await state.set_state(Dialog.title)
+        await message.answer(messages.render("automatic.fallback"))
+        return
+    finally:
+        await delete_temporary(busy)
+    if message.from_user.id != ctx.db.admin_id():
+        await state.clear()
+        return
+    await state.update_data(tabs=tabs, all_tabs=tabs, snapshot=book)
+    title = book.title.strip()
+    if not title or len(title) > 200 or "\n" in title or ctx.db.title_exists(title):
+        await state.set_state(Dialog.title)
+        await message.answer(messages.render("automatic.title"))
+        return
+    await preview(message, ctx, state, title)
+
+
+async def preview(message: Message, ctx: BotContext, state: FSMContext, title: str) -> None:
+    """Build a fresh, group-specific draft, keeping unknown tabs opt-in."""
+    data = await state.get_data()
+    book: Export = data["snapshot"]
+    tabs = data["tabs"]
+    names = [row["name"] for row in ctx.db.member_rows()]
+    roster = Roster(names)
+    suggestions = await asyncio.to_thread(
+        lambda: [roster.suggest(book.sheets.get(tab["name"], [])) for tab in tabs]
+    )
+    configured, lines = [], []
+    review = False
+    for index, (tab, suggestion) in enumerate(zip(tabs, suggestions, strict=True)):
+        name = tab["name"]
+        if suggestion.layout:
+            configured.append(dict(
+                index=index, tab_name=name, url=tab["url"], rows=book.sheets[name],
+                title=title if len(tabs) == 1 else title + TITLE_SEPARATOR + name,
+                **suggestion.layout,
+            ))
+            lines.append(messages.render("automatic.ready", tab=name, matches=suggestion.matches,
+                                         count=len(suggestion.layout["grade_columns"]),
+                                         excluded=suggestion.excluded))
+        elif suggestion.review or name not in book.sheets:
+            review = True
+            lines.append(messages.render("automatic.check", tab=name))
+        else:
+            lines.append(messages.render("automatic.skip", tab=name))
+    token = secrets.token_hex(8)
+    await state.update_data(title=title, selected=[item["index"] for item in configured],
+                            configured=configured, setup_token=token, tab_page=0,
+                            suggestions=[s.layout for s in suggestions])
+    if not configured:
+        await choose(message, state, "automatic.none" if names else "automatic.empty")
+        return
+    await state.set_state(Dialog.workbook_confirm)
+    lines.insert(0, messages.render("automatic.summary", title=title, count=len(configured),
+                                    total=len(tabs), members=len(names)))
+    if review:
+        lines.append(messages.render("automatic.help"))
+    buttons = [[InlineKeyboardButton(text=messages.render(key), callback_data=f"{action}:{token}")]
+               for key, action in [("actions.save", "worksave"), ("automatic.edit", "autoedit"),
+                                   ("automatic.rename", "autorename"), ("automatic.cancel", "autocancel")]]
+    pages = paginate(lines)
+    for page in pages[:-1]:
+        await message.answer(page, parse_mode="HTML")
+    await message.answer(pages[-1], parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+
+async def choose(message: Message, state: FSMContext, prompt: str) -> None:
+    """Keep proposed selections but validate every manually selected tab again."""
+    data = await state.update_data(configured=[], setup_token=secrets.token_hex(8))
+    await state.set_state(Dialog.sheet_selection)
+    await message.answer(messages.render(prompt), reply_markup=sheet_picker(data))
+
+
+async def change(callback: CallbackQuery, ctx: BotContext, state: FSMContext) -> None:
+    """Reject expired buttons and invalidate the previous save action."""
+    action, token = callback.data.split(":")
+    data = await state.get_data()
+    if (callback.from_user.id != ctx.db.admin_id() or not isinstance(callback.message, Message)
+            or await state.get_state() != Dialog.workbook_confirm.state
+            or token != data.get("setup_token") or "snapshot" not in data):
+        await callback.answer(messages.render("replies.save_workbook_2"))
+        return
+    await callback.answer()
+    await delete_step(callback.message)
+    if action == "autoedit":
+        await choose(callback.message, state, "replies.begin_workbook_1")
+    elif action == "autorename":
+        await state.set_state(Dialog.title)
+        await callback.message.answer(messages.render("replies.save_link_valid"))
+    else:
+        await state.clear()
+        await callback.message.answer(messages.render("automatic.cancelled"))

@@ -2,7 +2,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiogram import F, Router
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandStart, StateFilter
 
 from ..db import Database
 from ..groups import Groups
@@ -12,6 +12,7 @@ from ..messages import messages
 from ..monitor import GroupMonitors, Monitor
 from . import (
     access,
+    automatic,
     columns,
     configuration,
     fallback,
@@ -213,6 +214,7 @@ def create_router(
     router.message.register(
         configuration.workbook_columns, Dialog.sheet_columns, F.text, ~F.text.startswith("/")
     )
+    router.callback_query.register(automatic.change, F.data.regexp("^auto(edit|rename|cancel):[a-f0-9]{16}$"))
     router.callback_query.register(workbooks.save_workbook, F.data.regexp("^worksave:[a-f0-9]{16}$"))
     router.callback_query.register(workbooks.configure_proposal, F.data.regexp("^configure:\\d+$"))
     router.message.register(
@@ -232,6 +234,9 @@ def create_router(
         ~F.text.in_(menu_labels),
     )
     router.callback_query.register(removal.pick_action, F.data.regexp("^pick_(remove|revoke):\\d+$"))
+    router.message.register(
+        automatic.start_import, StateFilter(None), F.text.regexp(r"^\s*https://docs\.google\.com/spreadsheets/d/\S+\s*$")
+    )
     router.message.register(fallback.text_message, F.text)
     router.message.register(fallback.unsupported)
     return router

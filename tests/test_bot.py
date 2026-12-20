@@ -1380,3 +1380,63 @@ async def test_setup_preview_uses_one_student_row_and_bounds_values(
     preview = h.replies()[-1]
     assert all(line in preview for line in expected)
     assert "Иванов" not in preview and "служебное значение" not in preview
+
+
+async def test_automatic_link_preview_and_save(dialog_bot, monkeypatch):
+    """Only the current group's matching tab is saved after explicit confirmation."""
+    from gradebot.bot import Dialog
+    from gradebot.xlsx import Export
+
+    h = dialog_bot
+    h.db.register(123, "Alpha Beta")
+    url = "https://docs.google.com/spreadsheets/d/example/edit"
+    tabs = [{"name": name, "url": f"{url}#gid={gid}"} for name, gid in [("A", 51), ("B", 4)]]
+    export = Export("Q & A", {"A": [["ФИО", "Email", "Тест"], ["Alpha Beta", "", ""]],
+                             "B": [["ФИО", "Тест"], ["Gamma Delta", ""]]})
+    fetch = AsyncMock(return_value=export)
+    monkeypatch.setattr("gradebot.telegram.automatic.download_export", fetch)
+    monkeypatch.setattr("gradebot.telegram.automatic.discover_sheets", AsyncMock(return_value=tabs))
+    await h.send(url, 123)
+    fetch.assert_not_called()
+    await h.send(url, 999)
+    assert await h.state(999) == Dialog.workbook_confirm.state
+    assert "Q &amp; A" in h.replies()[-1] and "Alpha" not in h.replies()[-1]
+    assert not h.db.extension_workbooks()
+    context = h.dispatcher.fsm.get_context(bot=h.bot, chat_id=999, user_id=999)
+    token = (await context.get_data())["setup_token"]
+    await h.callback(f"autorename:{token}")
+    await h.send("Course", 999)
+    await h.callback(f"worksave:{token}")
+    assert not h.db.extension_workbooks()
+    await h.callback("worksave:" + (await context.get_data())["setup_token"])
+    fetch.assert_awaited_once()
+    saved = h.db.all("SELECT title,url,parser_options FROM sheets")
+    assert len(saved) == 1 and saved[0]["url"] == tabs[0]["url"]
+    assert saved[0]["title"] == "Course - A"
+    assert json.loads(saved[0]["parser_options"])["grade_columns"] == [3]
+
+
+async def test_auto_no_roster_reuses_export(dialog_bot, monkeypatch):
+    """A new group can explicitly choose a tab and inspect its layout."""
+    from gradebot.bot import Dialog
+    from gradebot.xlsx import Export
+
+    h = dialog_bot
+    url = "https://docs.google.com/spreadsheets/d/example/edit"
+    h.monitor.session = object()
+    fetch = AsyncMock(return_value=Export("Course", {"A": [["ФИО", "Тест"], ["Alpha Beta", ""]]}))
+    monkeypatch.setattr("gradebot.telegram.automatic.download_export", fetch)
+    monkeypatch.setattr("gradebot.telegram.automatic.discover_sheets",
+                        AsyncMock(return_value=[{"name": "A", "url": url}]))
+    csv = AsyncMock()
+    monkeypatch.setattr("gradebot.telegram.workbooks.fetch_sheet", csv)
+    await h.send("/add", 999)
+    await h.send(url, 999)
+    assert await h.state(999) == Dialog.sheet_selection.state
+    context = h.dispatcher.fsm.get_context(bot=h.bot, chat_id=999, user_id=999)
+    token = (await context.get_data())["setup_token"]
+    await h.callback(f"tabs:{token}:0")
+    await h.callback(f"tabs:{token}:next")
+    assert await h.state(999) == Dialog.sheet_columns.state
+    fetch.assert_awaited_once()
+    csv.assert_not_called()

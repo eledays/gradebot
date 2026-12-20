@@ -24,6 +24,7 @@ from ..sheets import (
     sheet_url,
 )
 from ..structure import LEGACY_TITLE_SEPARATOR, TITLE_SEPARATOR
+from . import automatic
 from .context import BotContext, delete_step, delete_temporary
 from .layout import parse_layout
 from .setup_views import request_layout, show_columns
@@ -221,7 +222,10 @@ async def configure_next(ctx: BotContext, message: Message, state: FSMContext) -
     tab = data["tabs"][index]
     busy = await message.answer(messages.render("replies.busy"))
     try:
-        rows = await fetch_sheet(ctx.monitor.session, tab["url"], raw=True)
+        snapshot = data.get("snapshot")
+        rows = snapshot.sheets.get(tab["name"]) if snapshot else None
+        if rows is None:
+            rows = await fetch_sheet(ctx.monitor.session, tab["url"], raw=True)
         if not rows or len(rows) < 2:
             raise SheetError("На листе нет строк данных")
     except (SheetError, aiohttp.ClientError, UnicodeError, TimeoutError) as exc:
@@ -235,7 +239,8 @@ async def configure_next(ctx: BotContext, message: Message, state: FSMContext) -
     await delete_temporary(busy)
     await state.update_data(current_index=index, raw_rows=rows)
     try:
-        layout = detect_layout(rows)
+        suggestion = data["suggestions"][index] if data.get("suggestions") else None
+        layout = suggestion or detect_layout(rows)
         await state.update_data(**layout)
         await state.set_state(Dialog.sheet_columns)
         await show_columns(ctx, message, state)
@@ -398,6 +403,9 @@ async def save_title(message: Message, ctx: BotContext, state: FSMContext) -> No
         await state.clear()
         await message.answer(messages.render("replies.save_link_1"))
         return
+    if direct and "snapshot" in data:
+        await automatic.preview(message, ctx, state, title)
+        return
     busy = await message.answer(messages.render("replies.busy"))
     try:
         if direct:
@@ -456,8 +464,11 @@ async def save_title(message: Message, ctx: BotContext, state: FSMContext) -> No
     await ctx.monitor.deliver()
 
 
-async def save_link(message: Message, state: FSMContext) -> None:
-    """Store the Google link before requesting a table title."""
+async def save_link(message: Message, ctx: BotContext, state: FSMContext) -> None:
+    """Keep proposals manual and use automatic setup for direct imports."""
+    if (await state.get_data()).get("direct") and ctx.monitor.session is not None:
+        await automatic.start_import(message, ctx, state)
+        return
     try:
         url = sheet_url(message.text.strip())
     except SheetError as exc:
