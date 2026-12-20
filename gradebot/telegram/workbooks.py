@@ -16,6 +16,7 @@ from aiogram.types import (
 from ..db import DuplicateTitleError, ExtensionWorkbook, WorkbookDraft
 from ..logging_setup import audit
 from ..messages import messages
+from ..presentation import paginate
 from ..sheets import (
     SheetError,
     detect_layout,
@@ -24,6 +25,7 @@ from ..sheets import (
     sheet_url,
 )
 from ..structure import LEGACY_TITLE_SEPARATOR, TITLE_SEPARATOR
+from ..xlsx import download_export
 from . import automatic
 from .context import BotContext, delete_step, delete_temporary
 from .layout import parse_layout
@@ -203,8 +205,11 @@ async def configure_next(ctx: BotContext, message: Message, state: FSMContext) -
                     count=len(item["grade_columns"]),
                 )
             )
+        pages = paginate(lines)
+        for page in pages[:-1]:
+            await message.answer(page, parse_mode="HTML")
         await message.answer(
-            "\n".join(lines),
+            pages[-1],
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[
@@ -223,6 +228,13 @@ async def configure_next(ctx: BotContext, message: Message, state: FSMContext) -
     busy = await message.answer(messages.render("replies.busy"))
     try:
         snapshot = data.get("snapshot")
+        if "snapshot" not in data and ctx.monitor.session is not None:
+            # Extensions and approved proposals join the same download path on first selection.
+            try:
+                snapshot = await download_export(ctx.monitor.session, tab["url"])
+            except (SheetError, aiohttp.ClientError, TimeoutError, UnicodeError):
+                snapshot = None
+            await state.update_data(snapshot=snapshot)
         rows = snapshot.sheets.get(tab["name"]) if snapshot else None
         if rows is None:
             rows = await fetch_sheet(ctx.monitor.session, tab["url"], raw=True)
@@ -246,6 +258,21 @@ async def configure_next(ctx: BotContext, message: Message, state: FSMContext) -
         await show_columns(ctx, message, state)
     except SheetError:
         await request_layout(message, state, automatic_failure=True)
+
+
+async def review_uncertain(callback: CallbackQuery, ctx: BotContext, state: FSMContext) -> None:
+    """Inspect only uncertain tabs while retaining all confidently configured ones."""
+    data = await state.get_data()
+    if (callback.from_user.id != ctx.db.admin_id() or not isinstance(callback.message, Message)
+            or await state.get_state() != Dialog.workbook_confirm.state
+            or callback.data.split(":")[1] != data.get("setup_token") or not data.get("review")):
+        await callback.answer(messages.render("replies.save_workbook_2"))
+        return
+    await callback.answer()
+    await state.update_data(selected=data["selected"] + data["review"], review=[],
+                            setup_token=secrets.token_hex(8))
+    await delete_step(callback.message)
+    await configure_next(ctx, callback.message, state)
 
 
 async def select_tabs(callback: CallbackQuery, ctx: BotContext, state: FSMContext) -> None:
@@ -403,7 +430,7 @@ async def save_title(message: Message, ctx: BotContext, state: FSMContext) -> No
         await state.clear()
         await message.answer(messages.render("replies.save_link_1"))
         return
-    if direct and "snapshot" in data:
+    if direct and data.get("snapshot"):
         await automatic.preview(message, ctx, state, title)
         return
     busy = await message.answer(messages.render("replies.busy"))

@@ -24,3 +24,11 @@ def test_unmarked_names_and_ambiguity() -> None:
     assert not Roster(["Alpha Beta", "Alpha Beta"]).suggest(rows).layout
     assert Roster(["Alpha Gamma"]).suggest(rows).review
     assert Roster(["Alpha Beta"]).suggest(rows + rows[1:]).review
+
+
+def test_weak_group_match_and_third_column() -> None:
+    """Avoid including arbitrary text after a split name or trusting one match in a larger group."""
+    rows = [["Фамилия", "Имя", "Зачёт"], ["Alpha", "Beta", "Есть"]]
+    assert Roster(["Alpha Beta"]).suggest(rows).layout["columns"] == (1, 2)
+    weak = Roster(["Alpha Beta", "Gamma Delta", "Epsilon Zeta"]).suggest(rows)
+    assert weak.review and weak.layout is None

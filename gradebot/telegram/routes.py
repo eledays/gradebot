@@ -214,6 +214,7 @@ def create_router(
     router.message.register(
         configuration.workbook_columns, Dialog.sheet_columns, F.text, ~F.text.startswith("/")
     )
+    router.callback_query.register(workbooks.review_uncertain, F.data.regexp("^autoreview:[a-f0-9]{16}$"))
     router.callback_query.register(automatic.change, F.data.regexp("^auto(edit|rename|cancel):[a-f0-9]{16}$"))
     router.callback_query.register(workbooks.save_workbook, F.data.regexp("^worksave:[a-f0-9]{16}$"))
     router.callback_query.register(workbooks.configure_proposal, F.data.regexp("^configure:\\d+$"))

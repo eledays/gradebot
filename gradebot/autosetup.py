@@ -11,7 +11,7 @@ from .xlsx import Rows
 _SERVICE = re.compile(
     r"^(?:№|номер|п/п|№\s*п/п|id|фио|фамилия|имя|отчество|ф\.и\.о\.?)$"
     r"|\b(?:группа|подгруппа|почта|email|e-mail|телефон|telegram|телеграм|логин|"
-    r"контакты|снилс|студенческий|зач[её]тка|комментарии?|комментарий|username)\b",
+    r"дата рождения|идентификатор|номер студента|номер зачетной книжки|контакты|снилс|студенческий|зач[её]тка|комментарии?|комментарий|username)\b",
     re.I,
 )
 
@@ -37,6 +37,7 @@ class Roster:
 
     def __init__(self, names: list[str]) -> None:
         """Retain duplicate signatures to detect ambiguous matches."""
+        self.size = len(names)
         self.index: dict[tuple[str, ...], set[int]] = defaultdict(set)
         self.words: set[str] = set()
         self.short_names: set[tuple[str, ...]] = set()
@@ -68,7 +69,7 @@ class Roster:
                         continue
                     key = tuple(sorted(tokens(name).elements()))
                     ids = self.index.get(key, set())
-                    if len(key) == 3 and not ids:
+                    if len(key) == 3 and not ids and size == 1:
                         ids = set().union(*(self.index.get(k, set()) for k in combinations(key, 2)
                                             if k in self.short_names))
                     if len(ids) == 1:
@@ -89,9 +90,12 @@ class Roster:
         if any(not set(c).issubset(columns) for c in candidates[1:]):
             return Suggestion(None, review=True)
         count = sum(n == 1 for n in hits[columns].values())
-        if not count:
+        if count < (2 if self.size >= 3 else 1):
             return Suggestion(None, review=True)
         try:
+            if layout and set(columns) < set(layout["columns"]):
+                # A two-word registration can match a sheet with a separate patronymic.
+                columns = layout["columns"]
             if layout is None or layout["columns"] != columns:
                 # Start at the first student, even when only later students have registered.
                 first = next(i for i, row in enumerate(rows[:101]) if len(row) >= max(columns)

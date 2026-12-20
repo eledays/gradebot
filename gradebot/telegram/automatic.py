@@ -39,6 +39,7 @@ async def start_import(message: Message, ctx: BotContext, state: FSMContext) -> 
         tabs = await discover_sheets(session, url)
         book = await download_export(session, url)
     except (SheetError, aiohttp.ClientError, TimeoutError, UnicodeError):
+        await state.update_data(snapshot=None)
         await state.set_state(Dialog.title)
         await message.answer(messages.render("automatic.fallback"))
         return
@@ -67,7 +68,7 @@ async def preview(message: Message, ctx: BotContext, state: FSMContext, title: s
         lambda: [roster.suggest(book.sheets.get(tab["name"], [])) for tab in tabs]
     )
     configured, lines = [], []
-    review = False
+    review = []
     for index, (tab, suggestion) in enumerate(zip(tabs, suggestions, strict=True)):
         name = tab["name"]
         if suggestion.layout:
@@ -80,13 +81,13 @@ async def preview(message: Message, ctx: BotContext, state: FSMContext, title: s
                                          count=len(suggestion.layout["grade_columns"]),
                                          excluded=suggestion.excluded))
         elif suggestion.review or name not in book.sheets:
-            review = True
+            review.append(index)
             lines.append(messages.render("automatic.check", tab=name))
         else:
             lines.append(messages.render("automatic.skip", tab=name))
     token = secrets.token_hex(8)
     await state.update_data(title=title, selected=[item["index"] for item in configured],
-                            configured=configured, setup_token=token, tab_page=0,
+                            configured=configured, setup_token=token, tab_page=0, review=review,
                             suggestions=[s.layout for s in suggestions])
     if not configured:
         await choose(message, state, "automatic.none" if names else "automatic.empty")
@@ -99,6 +100,9 @@ async def preview(message: Message, ctx: BotContext, state: FSMContext, title: s
     buttons = [[InlineKeyboardButton(text=messages.render(key), callback_data=f"{action}:{token}")]
                for key, action in [("actions.save", "worksave"), ("automatic.edit", "autoedit"),
                                    ("automatic.rename", "autorename"), ("automatic.cancel", "autocancel")]]
+    if review:
+        buttons.insert(0, [InlineKeyboardButton(text=messages.render("automatic.review"),
+                                                callback_data=f"autoreview:{token}")])
     pages = paginate(lines)
     for page in pages[:-1]:
         await message.answer(page, parse_mode="HTML")
@@ -118,7 +122,7 @@ async def change(callback: CallbackQuery, ctx: BotContext, state: FSMContext) ->
     data = await state.get_data()
     if (callback.from_user.id != ctx.db.admin_id() or not isinstance(callback.message, Message)
             or await state.get_state() != Dialog.workbook_confirm.state
-            or token != data.get("setup_token") or "snapshot" not in data):
+            or token != data.get("setup_token") or not data.get("snapshot")):
         await callback.answer(messages.render("replies.save_workbook_2"))
         return
     await callback.answer()

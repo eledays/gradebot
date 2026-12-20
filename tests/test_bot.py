@@ -1440,3 +1440,28 @@ async def test_auto_no_roster_reuses_export(dialog_bot, monkeypatch):
     assert await h.state(999) == Dialog.sheet_columns.state
     fetch.assert_awaited_once()
     csv.assert_not_called()
+
+
+async def test_review_only_uncertain_tabs(dialog_bot, monkeypatch) -> None:
+    """A skipped uncertain tab must not discard the verified tab or re-fetch it."""
+    from gradebot.bot import Dialog
+    from gradebot.xlsx import Export
+
+    h = dialog_bot
+    h.db.register(123, "Alpha Beta")
+    url = "https://docs.google.com/spreadsheets/d/example/edit"
+    tabs = [{"name": name, "url": f"{url}#gid={i}"} for i, name in enumerate("AB")]
+    export = Export("Course", {"A": [["ФИО", "Тест"], ["Alpha Beta", ""]],
+                              "B": [["ФИО", "Тест"], ["Alpha Delta", ""]]})
+    monkeypatch.setattr("gradebot.telegram.automatic.download_export", AsyncMock(return_value=export))
+    monkeypatch.setattr("gradebot.telegram.automatic.discover_sheets", AsyncMock(return_value=tabs))
+    await h.send(url, 999)
+    context = h.dispatcher.fsm.get_context(bot=h.bot, chat_id=999, user_id=999)
+    await h.callback("autoreview:" + (await context.get_data())["setup_token"])
+    assert await h.state(999) == Dialog.sheet_columns.state
+    data = await context.get_data()
+    assert data["current_index"] == 1
+    await h.callback(f"sheetcfg:{data['setup_token']}:1:skip")
+    assert await h.state(999) == Dialog.workbook_confirm.state
+    await h.callback("worksave:" + data["setup_token"])
+    assert h.db.extension_workbooks()[0]["existing_urls"] == [tabs[0]["url"]]
