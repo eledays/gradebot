@@ -163,6 +163,7 @@ def create_router(
     router.callback_query.register(workbooks.extend_workbook, F.data.regexp("^extend:\\d+$"))
     router.message.register(workbooks.layout, Command("layout"))
     router.message.register(overview.refresh, Command("refresh"))
+    router.message.register(overview.reparse, Command("reparse"))
     router.message.register(overview.refresh, F.text == messages.render("menu.refresh"))
     router.message.register(overview.pending, Command("pending"))
     router.message.register(overview.pending, F.text == messages.render("menu.pending"))

@@ -341,3 +341,33 @@ def test_preserve_manual_selection_on_shorter_export() -> None:
     previous = Sheet(old, 1, (2,), 1, (1, 3))
     repaired = repair_layout(previous, [["Группа", "ФИО", "A", "B"], *old[1:]], [])
     assert repaired and repaired.grade_columns == (3,)
+
+
+async def test_reparse_problems_from_scratch(setup, monkeypatch) -> None:
+    """Rebuild one quarantined layout, keep an ambiguous one, and skip healthy sheets."""
+    db, monitor = setup
+    db.register(123, "Alpha Beta")
+    db.register(124, "Gamma Delta")
+    good_rows = [["Группа", "Студент", "Тест"], ["G1", "Alpha Beta", "7"], ["G1", "Gamma Delta", "3"]]
+    bad_rows = [["Работа"], ["x"]]
+    old = json.loads(db.cached_rows(1))
+    db.add_sheet("Ambiguous", BASE + "/edit#gid=2", 1, (1,), 999, "approved", parsed=Sheet(old))
+    db.add_sheet("Healthy", BASE + "/edit#gid=3", 1, (1,), 999, "approved", parsed=Sheet(old))
+    with db.conn:
+        for sheet_id in (1, 2):
+            db.stage_repair(sheet_id, old, "a" * 16)
+            db.conn.execute("INSERT INTO sheet_structure VALUES(?,'{}',1)", (sheet_id,))
+    download = AsyncMock(side_effect=[good_rows, bad_rows])
+    monkeypatch.setattr("gradebot.monitor.fetch_sheet", download)
+
+    assert not await monitor.reparse_problem_sheets(123)
+    download.assert_not_awaited()
+    result = await monitor.reparse_problem_sheets(999)
+    assert [(sheet_id, ok) for sheet_id, _, ok in result] == [(1, True), (2, False)]
+    assert download.await_count == 2
+    assert json.loads(db.sheet(1, "approved")["name_columns"]) == [2]
+    assert json.loads(db.sheet(1, "approved")["parser_options"])["grade_columns"] == [3]
+    assert db.pending_repair(1) is None and db.pending_repair(2) is not None
+    assert json.loads(db.cached_rows(2)) == old
+    assert len(db.all("SELECT 1 FROM snapshots WHERE sheet_id=1")) == 2
+    assert not db.all("SELECT 1 FROM outbox WHERE kind='grades'")

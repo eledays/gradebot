@@ -860,7 +860,7 @@ async def test_all_commands_by_role(app: object) -> None:
     assert set(re.findall(r"(?<!<)/([a-z]+)", text)) == set(
         "start help cancel requests grades subject tables name settings notifications birthday "
         "upcoming suggest layout invite invites members rename revoke birthdays pending add addtab "
-        "columns refresh remove removetable groups status newgroup groupname leader unleader "
+        "columns refresh reparse remove removetable groups status newgroup groupname leader unleader "
         "global unglobal users edituser dropuser blockuser unblock migration mcp connections".split()
     )
     app.db.set_global(501, True)

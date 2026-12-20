@@ -436,6 +436,47 @@ class Monitor:
             count += 1
         return count
 
+    async def reparse_problem_sheets(self, leader: int) -> list[tuple[int, str, bool]]:
+        """Rebuild layouts for quarantined sheets from fresh per-tab exports."""
+        async with self.scan_lock:
+            term = self.db.moderation_scope()
+            if leader != self.db.admin_id():
+                return []
+            targets = [row for row in self.db.approved_sheets_with_cache_time()
+                       if row["invalid"] or row["repair_revision"]]
+            result = []
+            for target in targets:
+                sheet_id = target["id"]
+                if leader != self.db.admin_id() or term != self.db.moderation_scope():
+                    break
+                names = [member["name"] for member in self.db.member_rows()]
+                parsed = None
+                try:
+                    # Use the exact Google gid, even when the XLSX sheet name differs.
+                    rows = await fetch_sheet(self.session, target["url"], raw=True)
+                    layout = (await asyncio.to_thread(Roster(names).suggest, rows)).layout
+                    if layout:
+                        parsed = Sheet(rows, layout["header"], layout["columns"],
+                                       layout["header_start"], layout["grade_columns"])
+                except (SheetError, aiohttp.ClientError, TimeoutError, UnicodeError) as exc:
+                    audit("cache_refresh_failed", level=logging.WARNING, sheet_id=sheet_id, error=exc)
+                async with self.lock:
+                    if leader != self.db.admin_id() or term != self.db.moderation_scope():
+                        break
+                    current = self.db.sheet(sheet_id, "approved")
+                    pending = self.db.pending_repair(sheet_id)
+                    revision = pending["revision"] if pending else None
+                    unchanged = current is not None and all(
+                        target[key] == current[key]
+                        for key in ("url", "tab_name", "header_row", "name_columns", "parser_options")
+                    )
+                    saved = (parsed is not None and unchanged and target["repair_revision"] == revision
+                             and names == [member["name"] for member in self.db.member_rows()])
+                    if saved:
+                        self.db.replace_reparsed_layout(sheet_id, parsed)
+                    result.append((sheet_id, target["title"], saved))
+            return result
+
     async def scan(self, *, scheduled: bool = False, batch: RefreshBatch | None = None) -> ScanResult | None:
         """Refresh cached sheets and queue detected changes."""
         async with self.scan_lock:

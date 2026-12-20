@@ -586,6 +586,18 @@ class WorkbookStore(Connection):
                           (sheet_id, json.dumps(signature)))
         self.conn.execute("DELETE FROM sheet_repairs WHERE sheet_id=?", (sheet_id,))
 
+    def replace_reparsed_layout(self, sheet_id: int, parsed: Sheet) -> None:
+        """Store the fresh layout and baseline so existing grades are not reannounced."""
+        with self.conn:
+            self.conn.execute("BEGIN")
+            self.conn.execute("DELETE FROM snapshots WHERE sheet_id=?", (sheet_id,))
+            self.apply_layout(sheet_id, parsed, time.time())
+            lookup = IndexedSheetLookup(parsed)
+            for user in self.notification_users():
+                status, grades = lookup.lookup(user["name"])
+                if status == "found":
+                    self.snapshot(user["telegram_id"], sheet_id, grades, [])
+
     def confirm_repair(self, sheet_id: int, revision: str, draft: ConfiguredSheet) -> None:
         """Validate the button revision and apply the latest rows of that structure."""
         with self.conn:

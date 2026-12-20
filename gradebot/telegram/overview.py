@@ -41,6 +41,37 @@ async def refresh(message: Message, ctx: BotContext) -> None:
     await send_view(message, ctx.db, lines)
 
 
+async def reparse(message: Message, ctx: BotContext) -> None:
+    """Let the current group leader start over on all quarantined sheets."""
+    leader = message.from_user.id
+    if leader != ctx.db.admin_id():
+        await message.answer(messages.render("replies.refresh_1"))
+        return
+    await message.answer(messages.render("replies.reparse_started"))
+    try:
+        results = await ctx.monitor.reparse_problem_sheets(leader)
+    except Exception:
+        await message.answer(messages.render("replies.refresh_3"))
+        return
+    if leader != ctx.db.admin_id():
+        return
+    if not results:
+        await message.answer(messages.render("replies.reparse_empty"))
+        return
+    lines = [messages.render("replies.reparse_done", done=sum(ok for _, _, ok in results), total=len(results))]
+    actions = {}
+    for sheet_id, title, ok in results:
+        anchor = f"#{sheet_id}:"
+        key = "reparse_ok" if ok else "reparse_failed"
+        lines.append(f"{anchor} " + messages.render(f"replies.{key}", title=title))
+        if ok:
+            actions[anchor] = [(messages.render("structure.check_sheet", id=sheet_id), f"pick_columns:{sheet_id}")]
+        elif pending := ctx.db.pending_repair(sheet_id):
+            actions[anchor] = [(messages.render("cache.repair", id=sheet_id),
+                                f"repair:{sheet_id}:{pending['revision']}")]
+    await send_view(message, ctx.db, lines, admin=True, actions=actions)
+
+
 async def pending(message: Message, ctx: BotContext) -> None:
     """Handle the pending interaction."""
     if message.from_user.id != ctx.db.admin_id():
