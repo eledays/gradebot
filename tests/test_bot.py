@@ -1589,3 +1589,24 @@ async def test_preview_counts_ignored_tabs_even_from_cache(dialog_bot, monkeypat
     assert len(h.db.sheets_by_status("approved")) == 2
     fetch.assert_awaited_once()
     discover.assert_awaited_once()
+
+
+@pytest.mark.parametrize("status", [401, 403, 302])
+async def test_private_link_retries_without_asking_for_title(dialog_bot, status: int) -> None:
+    """Access errors must not send the leader into the manual XLSX fallback."""
+    from unittest.mock import MagicMock
+
+    from gradebot.bot import Dialog
+
+    h = dialog_bot
+    h.monitor.session = MagicMock()
+    response = h.monitor.session.get.return_value.__aenter__.return_value
+    response.status = status
+    response.headers = {"Location": "https://accounts.google.com/signin"}
+    url = "https://docs.google.com/spreadsheets/d/private/edit"
+    for _ in range(2):
+        await h.send(url, 999)
+        assert await h.state(999) == Dialog.link.state
+        assert "без входа" in h.replies()[-1] and "XLSX" not in h.replies()[-1]
+    assert h.monitor.session.get.call_count == 2
+    assert not h.db.extension_workbooks()

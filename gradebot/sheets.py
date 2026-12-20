@@ -33,6 +33,10 @@ class SheetError(ValueError):
     pass
 
 
+class SheetAccessError(SheetError):
+    """Google requires authentication or denies anonymous access."""
+
+
 def export_url(url: str) -> str:
     """Validate a Google Sheets URL and build its CSV export URL."""
     try:
@@ -233,6 +237,8 @@ async def _google_response(session: aiohttp.ClientSession, url: str) -> AsyncIte
     async with asyncio.timeout(30):
         for _ in range(6):
             async with session.get(url, allow_redirects=False) as response:
+                if response.status in {401, 403}:
+                    raise SheetAccessError(f"Google вернул HTTP {response.status}, проверьте доступ по ссылке")
                 if response.status not in {301, 302, 303, 307, 308}:
                     yield response
                     return
@@ -242,10 +248,14 @@ async def _google_response(session: aiohttp.ClientSession, url: str) -> AsyncIte
                 try:
                     target = URL(url).join(URL(location))
                     host = target.raw_host or ""
+                    if host == "accounts.google.com":
+                        raise SheetAccessError("Google требует вход в аккаунт")
                     allowed = (
                         target.scheme == "https" and target.port == 443 and target.raw_user is None
                         and (host == "docs.google.com" or host.endswith(".googleusercontent.com"))
                     )
+                except SheetAccessError:
+                    raise
                 except ValueError:
                     allowed = False
                 if not allowed:

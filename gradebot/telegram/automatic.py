@@ -10,7 +10,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from ..autosetup import Roster
 from ..messages import messages
 from ..presentation import paginate
-from ..sheets import SheetError, discover_sheets, grade_tabs, ignored_tab, sheet_url
+from ..sheets import SheetAccessError, SheetError, discover_sheets, grade_tabs, ignored_tab, sheet_url
 from ..structure import TITLE_SEPARATOR, workbook_url
 from ..xlsx import Export, download_export
 from .context import BotContext, delete_step, delete_temporary
@@ -40,6 +40,7 @@ async def start_import(message: Message, ctx: BotContext, state: FSMContext) -> 
         return
     await state.update_data(url=url, direct=True, header=1, columns=(1,))
     busy = await message.answer(messages.render("replies.busy"))
+    all_tabs = None
     try:
         session = ctx.monitor.session
         cache = ctx.monitor.workbook_cache
@@ -58,7 +59,19 @@ async def start_import(message: Message, ctx: BotContext, state: FSMContext) -> 
                     return
                 book = await download_export(session, url)
                 cache.put(url, all_tabs, book)
-    except (SheetError, aiohttp.ClientError, TimeoutError, UnicodeError):
+    except SheetAccessError:
+        await state.set_state(Dialog.link)
+        await message.answer(messages.render("automatic.access"))
+        return
+    except (aiohttp.ClientError, TimeoutError):
+        await state.set_state(Dialog.link)
+        await message.answer(messages.render("automatic.network"))
+        return
+    except (SheetError, UnicodeError):
+        if all_tabs is None:
+            await state.set_state(Dialog.link)
+            await message.answer(messages.render("automatic.discovery"))
+            return
         await state.update_data(snapshot=None)
         await state.set_state(Dialog.title)
         await message.answer(messages.render("automatic.fallback"))
