@@ -311,3 +311,33 @@ async def test_multiple_paused_sheets_share_one_notice(setup) -> None:
     assert [row[0].callback_data for row in keyboard.inline_keyboard] == [
         f"repair:{i}:{db.pending_repair(i)['revision']}" for i in (1, 2)]
     assert (await monitor.scan())["structure_notifications"] == 0
+
+
+async def test_recover_student_group_swap_with_repeated_exam_headers(setup) -> None:
+    """Legacy settings pointed at Group while Student was selected as a score."""
+    db, monitor = setup
+    db.register(123, "Alpha Beta")
+    db.register(124, "Gamma Delta")
+    rows = [["", "", "Part", "Part"], ["Студент", "Группа", "A", "A"],
+            ["Alpha Beta", "G1", "", ""], ["Gamma Delta", "G1", "", ""]]
+    bad = Sheet(rows, 2, (2,), 1, (1, 3, 4))
+    db.cache(1, bad)
+    db.execute("UPDATE sheets SET header_row=2,name_columns='[2]',parser_options=? WHERE id=1",
+               (json.dumps(dict(header_start=1, grade_columns=[1, 3, 4])),))
+    monitor.fetch.return_value = bad
+    assert (await monitor.scan())["updated"] == 1
+    sheet = db.sheet(1, "approved")
+    assert json.loads(sheet["name_columns"]) == [1]
+    assert json.loads(sheet["parser_options"])["grade_columns"] == [3, 4]
+    monitor.fetch.return_value = Sheet(rows, 2, (1,), 1, (3, 4))
+    assert (await monitor.scan())["structure_notifications"] == 0
+
+
+def test_preserve_manual_selection_on_shorter_export() -> None:
+    """The selected columns are stable even when unrelated columns vanish."""
+    from gradebot.repair import repair_layout
+
+    old = [["Группа", "ФИО", "A", "B", "C"], ["G", "Alpha Beta"], ["G", "Gamma Delta"]]
+    previous = Sheet(old, 1, (2,), 1, (1, 3))
+    repaired = repair_layout(previous, [["Группа", "ФИО", "A", "B"], *old[1:]], [])
+    assert repaired and repaired.grade_columns == (3,)

@@ -93,3 +93,18 @@ async def test_refresh_seeds_other_group_import(monkeypatch: pytest.MonkeyPatch)
     finally:
         a.close()
         b.close()
+
+
+async def test_sparse_header_matches_rectangular_csv(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep unrelated trailing notes outside a configured range and preserve shared data."""
+    from gradebot.xlsx import Export
+
+    url = "https://docs.google.com/spreadsheets/d/test/edit#gid=1"
+    batch = RefreshBatch()
+    batch.tabs[url.split("/edit")[0]] = {export_url(url): "Main"}
+    book = Export("Test", {"Main": [["Студент", "A"], ["Alpha Beta", "", "", "note"]]})
+    monkeypatch.setattr("gradebot.monitor.download_export", AsyncMock(return_value=book))
+    source = dict(url=url, header_row=1, name_columns="[1]", parser_options='{"grade_columns":[2]}')
+    sheet = await batch.sheet(None, source)
+    assert sheet.labels == {2: "A"}
+    assert book.sheets["Main"][0] == ["Студент", "A"]

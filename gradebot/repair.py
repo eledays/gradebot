@@ -8,38 +8,67 @@ from .sheets import Sheet, SheetError, column_letter, detect_layout, valid_name
 from .xlsx import Rows
 
 
-def reduced_layout(previous: Sheet, rows: Rows) -> Sheet | None:
-    """Retain selected paths when only uniquely named columns have disappeared."""
-    start = previous.header_start or previous.header_row
-    old = Sheet(previous.rows, previous.header_row, previous.name_columns, start)
-    current = Sheet(rows, previous.header_row, previous.name_columns, start)
-    if not set(current.labels.values()) < set(old.labels.values()):
-        return None
-    if any(re.search(r" \[столбец [A-Z]+\]$", label)
-           for table in (old, current) for label in table.labels.values()):
-        return None
-    # A cohort sheet may have too few registered members for initial discovery.
-    # Confirm the old name coordinates independently against the trusted cache.
-    def identities(sheet: Sheet) -> set[str]:
-        """Compare complete names locally without persisting any extra data."""
-        names = (" ".join(row[i - 1].strip() for i in sheet.name_columns)
-                 for row in sheet.rows[sheet.header_row:] if len(row) >= max(sheet.name_columns))
-        return {name.casefold() for name in names if valid_name(name)}
+def student_column(rows: Rows, start: int, end: int) -> int | None:
+    """Recognize a single explicit full-name header in the saved header band."""
+    candidates = {i for row in rows[start - 1:end] for i, cell in enumerate(row, 1)
+                  if cell.strip().casefold() in {"студент", "фио", "ф.и.о.", "фамилия имя отчество"}}
+    return candidates.pop() if len(candidates) == 1 else None
 
-    if len(identities(old) & identities(current)) < 2:
-        return None
+
+def identities(sheet: Sheet) -> set[str]:
+    """Compare distinct complete names against the last trusted export."""
+    names = (" ".join(row[i - 1].strip() for i in sheet.name_columns)
+             for row in sheet.rows[sheet.header_row:] if len(row) >= max(sheet.name_columns))
+    return {name.casefold() for name in names if valid_name(name)}
+
+
+def trusted_layout(previous: Sheet, rows: Rows, names: list[str]) -> Sheet | None:
+    """Recover known headers using continuity of names or an explicit roster-backed move."""
+    start = previous.header_start or previous.header_row
+    end = previous.header_row
+    old = Sheet(previous.rows, end, previous.name_columns, start)
+    column = student_column(rows, start, end)
+    columns = (column,) if column and len(old.name_columns) == 1 else old.name_columns
+    current = Sheet(rows, end, columns, start)
+    moved = columns != old.name_columns
+    if moved or len(identities(old) & identities(current)) < 2:
+        if not column or not names:
+            return None
+        hits, _ = Roster(names).evidence(rows[end - 1:])
+        count = sum(n == 1 for n in hits.get(columns, {}).values())
+        if count < min(2, len(names)):
+            return None
+
+    # Compare complete paths. Repeated labels are safe only at unchanged positions.
     selected = set(previous.labels.values())
-    grades = tuple(index for index, label in current.labels.items() if label in selected)
+    old_labels = set(old.labels.values())
+    new_labels = set(current.labels.values())
+    duplicate = re.compile(r" \[столбец [A-Z]+\]$")
+    for index, label in current.labels.items():
+        if duplicate.search(label) and old.labels.get(index) != label:
+            return None
+    narrowed = any(label not in selected and not service_label(label) for label in old_labels)
+    if not new_labels.issubset(old_labels) and not selected.issubset(new_labels):
+        if narrowed or not moved:
+            return None
+        # A previously misconfigured identity column may have been selected as a grade.
+        if any(label not in new_labels and index not in columns and not service_label(label)
+               for index, label in previous.labels.items()):
+            return None
+    if not narrowed and any(label not in old_labels and not service_label(label) for label in new_labels):
+        return None
+    grades = tuple(i for i, label in current.labels.items()
+                   if label in selected and not service_label(label))
     if not grades:
         return None
-    return Sheet(rows, current.header_row, current.name_columns, start, grades)
+    return Sheet(rows, end, columns, start, grades)
 
 
 def repair_layout(previous: Sheet | None, rows: Rows, names: list[str]) -> Sheet | None:
     """Transfer only unambiguous header paths, never old physical positions."""
     if previous:
         try:
-            reduced = reduced_layout(previous, rows)
+            reduced = trusted_layout(previous, rows, names)
         except SheetError:
             reduced = None
         if reduced:

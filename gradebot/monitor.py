@@ -21,7 +21,7 @@ from .db import Database
 from .logging_setup import audit
 from .messages import messages
 from .presentation import bold, display_dates, paginate, safe_lines, table_link, view_markup
-from .repair import repair_layout, repair_summary
+from .repair import repair_layout, repair_summary, student_column
 from .sheets import (
     IndexedSheetLookup,
     Sheet,
@@ -235,6 +235,19 @@ class RefreshBatch:
                 book = await self.once(("xlsx", base), fresh_export)
                 self.exports[base] = book
                 rows = book.sheets.get(name)
+                if rows and source["header_row"] <= len(rows):
+                    # CSV pads the header to the data width. Openpyxl emits sparse rows.
+                    # Pad only this layout's last header, never mutate a shared export.
+                    last = source["header_row"] - 1
+                    width = len(rows[last])
+                    for row in rows[last + 1:]:
+                        for index in range(len(row) - 1, width - 1, -1):
+                            if row[index].strip():
+                                width = index + 1
+                                break
+                    if len(rows[last]) < width:
+                        rows = rows.copy()
+                        rows[last] = rows[last] + [""] * (width - len(rows[last]))
             except (SheetError, aiohttp.ClientError, TimeoutError):
                 pass
         if rows is None:
@@ -358,6 +371,10 @@ class Monitor:
         prior = self.db.all("SELECT * FROM sheet_structure WHERE sheet_id=?", (sheet_id,))
         last = json.loads(prior[0]["signature"]) if prior else None
         invalid = bool(prior and prior[0]["invalid"])
+        column = student_column(rows, options.get("header_start") or sheet["header_row"], sheet["header_row"])
+        if parsed and column and len(parsed.name_columns) == 1 and column not in parsed.name_columns:
+            # Legacy settings may point at the group number even if the headers are stable.
+            parsed = None
         if parsed and last == signature and not invalid:
             return parsed
         cached = self.db.cached_rows(sheet_id)
