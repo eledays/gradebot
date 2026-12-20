@@ -81,7 +81,7 @@ class NotificationStore(Connection):
             )
             return int(cursor.lastrowid)
 
-    def _prune_grade_notifications(self, sheet_ids: Sequence[int]) -> None:
+    def _prune_grade_notifications(self, sheet_ids: Sequence[int], *, keep_unidentified: bool = False) -> None:
         """Remove deleted sheets from pending grade messages without losing other sheets' changes."""
         removed = set(sheet_ids)
         if not removed:
@@ -91,6 +91,8 @@ class NotificationStore(Connection):
         ):
             payload = item["grade_sections"]
             if payload is None:
+                if keep_unidentified:
+                    continue
                 # Old queued messages have no sheet identity, so their freshness cannot be checked.
                 self.conn.execute("DELETE FROM outbox WHERE id=?", (item["id"],))
                 if item["view_id"]:

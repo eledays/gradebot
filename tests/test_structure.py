@@ -239,3 +239,22 @@ async def test_pending_repair_superseded_by_next_change(setup) -> None:
     with pytest.raises(SheetError):
         db.confirm_repair(1, revision, {})
     assert db.cached_rows(1) == before
+
+
+async def test_form_response_tabs_skip_refresh_and_reports(setup) -> None:
+    """Renamed Forms tabs stay dormant until the original grade tab is restored."""
+    db, monitor = setup
+    await monitor.scan()
+    monitor.fetch.reset_mock()
+    notice = db.queue(123, ["Pending"], grade_sections={1: ["Pending"]})
+    monitor.discover.return_value = tabs("Копия — ОТВЕТЫ  НА ФОРМУ (1)", "Ответы на форму 2")
+    result = await monitor.scan()
+    assert result["updated"] == result["structure_notifications"] == result["notifications"] == 0
+    monitor.fetch.assert_not_called()
+    assert not db.all("SELECT id FROM outbox WHERE id=?", (notice,))
+    assert not await monitor.inspect_user(123)
+    assert not db.approved_sheets_with_cache_time()
+    assert not list(db.mcp_sheet_rows(None))
+    monitor.discover.return_value = tabs("Лист 1")
+    assert (await monitor.scan())["updated"] == 1
+    assert len(await monitor.inspect_user(123)) == 1

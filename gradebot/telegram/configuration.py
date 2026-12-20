@@ -5,6 +5,7 @@ from aiogram.types import (
 )
 
 from ..messages import messages
+from ..presentation import display_dates
 from ..sheets import (
     Sheet,
     SheetError,
@@ -146,7 +147,8 @@ async def workbook_columns(message: Message, ctx: BotContext, state: FSMContext)
                 chosen = {
                     i
                     for i, label in parsed.labels.items()
-                    if any(term.replace("ё", "е") in label.casefold().replace("ё", "е") for term in terms)
+                    if any(term.replace("ё", "е") in (label + " " + display_dates(label)).casefold().replace("ё", "е")
+                           for term in terms)
                 }
                 if not chosen:
                     raise SheetError("Столбцов с таким названием не найдено")

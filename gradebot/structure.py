@@ -5,7 +5,7 @@ from collections.abc import Mapping, Sequence
 from typing import TypeVar
 
 from .presentation import safe_lines, table_link
-from .sheets import SheetError, detect_layout, sheet_url
+from .sheets import SheetError, detect_layout, ignored_tab, sheet_url
 
 SheetRow = Mapping[str, object] | sqlite3.Row
 RowT = TypeVar("RowT", bound=SheetRow)
@@ -74,11 +74,13 @@ def workbook_changes(old: Sequence[dict[str, str]], new: Sequence[dict[str, str]
     new = {sheet_url(tab["url"]): tab["name"] for tab in new}
     lines = []
     for url, name in new.items():
-        if url not in old:
+        if ignored_tab(name):
+            continue
+        if url not in old or ignored_tab(old[url]):
             lines.append("Новый лист: " + table_link(name, url))
         elif old[url] != name:
             lines.extend(safe_lines(f"Лист переименован: {old[url]} → {name}"))
     for url, name in old.items():
-        if url not in new:
+        if url not in new and not ignored_tab(name):
             lines.extend(safe_lines(f"Лист удалён или скрыт: {name}"))
     return lines

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 from collections.abc import Sequence
+from datetime import datetime
 from html import escape
 from typing import TYPE_CHECKING
 
@@ -12,6 +14,25 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPrevie
 
 if TYPE_CHECKING:
     from .db import Database
+
+
+_ISO_DATE = re.compile(r"(?<!\w)\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?(?![\w:+])")
+
+
+def display_dates(text: str) -> str:
+    """Localize ISO dates for Telegram only, preserving meaningful time and raw comparison keys."""
+    def replace(match: re.Match[str]) -> str:
+        """Leave malformed date-like labels untouched."""
+        try:
+            value = datetime.fromisoformat(match[0])
+        except ValueError:
+            return match[0]
+        result = value.strftime("%d.%m.%Y")
+        if value.time() != datetime.min.time():
+            result += " " + value.time().isoformat(timespec="auto" if value.second or value.microsecond else "minutes")
+        return result
+
+    return _ISO_DATE.sub(replace, text)
 
 
 def bold(value: object) -> str:

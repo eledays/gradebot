@@ -19,9 +19,18 @@ from aiogram.types import LinkPreviewOptions
 from .db import Database
 from .logging_setup import audit
 from .messages import messages
-from .presentation import bold, paginate, safe_lines, table_link, view_markup
+from .presentation import bold, display_dates, paginate, safe_lines, table_link, view_markup
 from .repair import repair_layout, repair_summary
-from .sheets import IndexedSheetLookup, Sheet, SheetError, discover_sheets, export_url, fetch_sheet
+from .sheets import (
+    IndexedSheetLookup,
+    Sheet,
+    SheetError,
+    discover_sheets,
+    export_url,
+    fetch_sheet,
+    grade_tabs,
+    ignored_tab,
+)
 from .structure import (
     header_signature,
     workbook_changes,
@@ -79,7 +88,7 @@ def format_grades(report: GradeReport, *, limit: int | None = 3,
         if visible:
             lines.append("<pre>")
             for label, value in visible:
-                lines.extend(safe_lines(f"- {label.replace(' → ', ' — ')}: {value}"))
+                lines.extend(safe_lines(f"- {display_dates(label).replace(' → ', ' — ')}: {display_dates(value)}"))
             lines.append("</pre>")
         if not filled:
             lines.append("Оценок пока нет")
@@ -246,6 +255,8 @@ class Monitor:
         user = self.db.all("SELECT * FROM users WHERE telegram_id=?", (user_id,))[0]
         reports = []
         for sheet in self.db.all("SELECT * FROM sheets WHERE status='approved'"):
+            if ignored_tab(sheet["tab_name"]):
+                continue
             cache = self.db.all("SELECT * FROM sheet_cache WHERE sheet_id=?", (sheet["id"],))
             status, grades, fetched_at = "unavailable", {}, None
             if cache:
@@ -376,6 +387,8 @@ class Monitor:
         sheets = self.db.all("SELECT * FROM sheets WHERE status='approved'")
         if batch is None and self.session is not None:
             batch = RefreshBatch()
+        # Retain raw tab names for rename detection, but never fetch a Forms tab via CSV.
+        current_names = {export_url(sheet["url"]): sheet["tab_name"] for sheet in sheets}
         # Discover each workbook once, even if many of its tabs are saved.
         for url in dict.fromkeys(workbook_url(sheet["url"]) for sheet in sheets):
             try:
@@ -384,11 +397,13 @@ class Monitor:
                 else:
                     tabs = await self.discover(url + "/edit")
                 if tabs is not None:
+                    current_names.update({export_url(tab["url"]): tab["name"] for tab in tabs})
+                    eligible = grade_tabs(tabs)
                     if batch:
-                        batch.catalog[url] = tabs
-                        batch.tabs[url] = {export_url(tab["url"]): tab["name"] for tab in tabs}
+                        batch.catalog[url] = eligible
+                        batch.tabs[url] = {export_url(tab["url"]): tab["name"] for tab in eligible}
                     cached = self.workbook_cache.get(url)
-                    if cached and cached.tabs != tabs:
+                    if cached and cached.tabs != eligible:
                         self.workbook_cache.invalidate(url)
                     workbooks.append((url, tabs))
             except Exception as exc:
@@ -396,7 +411,10 @@ class Monitor:
                 # A failed discovery is not evidence that tabs have disappeared.
                 audit("workbook_discovery_failed", level=logging.WARNING, error=exc)
         # Fetch outside the state lock: cached commands remain immediate during network outages.
+        ignored = {sheet["id"] for sheet in sheets if ignored_tab(current_names[export_url(sheet["url"])])}
         for sheet in sheets:
+            if sheet["id"] in ignored:
+                continue
             try:
                 parsed = (await batch.sheet(self.session, sheet, self.workbook_cache)
                           if batch else await self.fetch(sheet))
@@ -429,8 +447,10 @@ class Monitor:
                                           kind="structure", admin=True)
                             structure_notifications += 1
                     self.db.remember_workbook(url, tabs, replace=True)
+                if ignored:
+                    self.db._prune_grade_notifications(sorted(ignored), keep_unidentified=True)
                 fetched_by_id = {}
-                paused = {row["sheet_id"] for row in self.db.all("SELECT sheet_id FROM sheet_repairs")}
+                paused = ignored | {row["sheet_id"] for row in self.db.all("SELECT sheet_id FROM sheet_repairs")}
                 original = {sheet["id"]: sheet for sheet in sheets}
                 for sheet_id, rows, parsed in structures:
                     if sheet_id not in active:
@@ -514,7 +534,7 @@ class Monitor:
                         sheet = active[sheet_id]
                         section = [bold(self.db.grade_display_title(sheet["title"], sheet["url"]))]
                         for column, value in values:
-                            section.extend(safe_lines(f"- {column}: {value}"))
+                            section.extend(safe_lines(f"- {display_dates(column)}: {display_dates(value)}"))
                         section.append("")
                         grade_sections[sheet_id] = section
                         lines.extend(section)

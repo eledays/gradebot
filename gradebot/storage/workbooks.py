@@ -7,7 +7,7 @@ from contextlib import nullcontext
 from ..logging_setup import audit
 from ..messages import messages
 from ..presentation import bold, table_link
-from ..sheets import Sheet, SheetError, sheet_url
+from ..sheets import Sheet, SheetError, ignored_tab, sheet_url
 from ..structure import (
     LEGACY_TITLE_SEPARATOR,
     TITLE_SEPARATOR,
@@ -257,12 +257,13 @@ class WorkbookStore(Connection):
 
     def approved_sheets_with_cache_time(self) -> list[sqlite3.Row]:
         """List approved sheets and their cache timestamps in ID order."""
-        return self.all(
+        rows = self.all(
             "SELECT s.*,w.title AS workbook_title,c.fetched_at FROM sheets s "
             "JOIN workbooks w ON w.id=s.workbook_id "
             "LEFT JOIN sheet_cache c ON c.sheet_id=s.id "
             "WHERE s.status='approved' ORDER BY s.id"
         )
+        return [row for row in rows if not ignored_tab(row["tab_name"])]
 
     def cached_rows(self, sheet_id: int) -> str | None:
         """Return serialized rows for a sheet, if cached."""
@@ -507,7 +508,7 @@ class WorkbookStore(Connection):
         """Commit coordinates, cache and signature in the caller's refresh or repair transaction."""
         options = {"header_start": parsed.header_start, "grade_columns": parsed.grade_columns}
         old = self.sheet(sheet_id, "approved")
-        if old is None:
+        if old is None or ignored_tab(old["tab_name"]):
             raise SheetError(messages.render("structure.stale"))
         cached = self.cached_rows(sheet_id)
         previous_labels = set()

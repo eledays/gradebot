@@ -363,6 +363,16 @@ class TabsParser(HTMLParser):
             self.gid = None
 
 
+def ignored_tab(name: str) -> bool:
+    """Ignore Google Forms response tabs, including numbered copies and prefixes."""
+    return "ответы на форму" in " ".join(name.casefold().split())
+
+
+def grade_tabs(tabs: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Keep only tabs eligible for grade setup, preserving their Google identities."""
+    return [tab for tab in tabs if not ignored_tab(tab["name"])]
+
+
 async def discover_sheets(session: aiohttp.ClientSession, url: str) -> list[dict[str, str]]:
     """Find publicly accessible tabs in a Google workbook."""
     canonical = sheet_url(url)

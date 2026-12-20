@@ -17,6 +17,7 @@ async def test_one_export_for_two_gids(monkeypatch: pytest.MonkeyPatch) -> None:
     book = Workbook()
     book.active.title = "B"
     book.create_sheet("A")
+    book.create_sheet("Ответы на форму 1")
     for tab in book:
         tab.append(["ФИО", tab.title])
         tab.append(["", 0])
@@ -24,6 +25,7 @@ async def test_one_export_for_two_gids(monkeypatch: pytest.MonkeyPatch) -> None:
     book.save(stream)
     snapshot = parse_export(stream.getvalue(), "Test.xlsx")
     assert snapshot.title == "Test"
+    assert set(snapshot.sheets) == {"A", "B"}
     download = AsyncMock(return_value=snapshot)
     monkeypatch.setattr("gradebot.monitor.download_export", download)
     batch = RefreshBatch()

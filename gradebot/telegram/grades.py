@@ -45,7 +45,7 @@ async def subject_command(message: Message, ctx: BotContext, state: FSMContext) 
         await message.answer(messages.render("replies.subject_command_1"))
         return
     await state.clear()
-    rows = ctx.db.sheets_by_status("approved")
+    rows = ctx.db.approved_sheets_with_cache_time()
     if not rows:
         await message.answer(messages.render("replies.subject_command_2"))
         return

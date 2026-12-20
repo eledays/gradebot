@@ -1537,3 +1537,21 @@ async def test_compact_workbook_preview(dialog_bot, monkeypatch) -> None:
     text = h.replies()[-1]
     assert text.count("1 из 2") == text.count("Исключено") == 1
     assert "✅ A &amp; B — <b>1</b>" in text and "✅ C — <b>2</b>" in text
+
+
+async def test_form_responses_do_not_enter_setup(dialog_bot, monkeypatch) -> None:
+    """Exclude Forms even before downloading a workbook with no eligible tabs."""
+    from gradebot.xlsx import Export
+
+    h = dialog_bot
+    url = "https://docs.google.com/spreadsheets/d/testforms/edit"
+    tabs = [{"name": name, "url": f"{url}#gid={i}"} for i, name in enumerate(["Ответы на форму 1", "A"])]
+    fetch = AsyncMock(return_value=Export("Test", {"A": [["ФИО", "X"], ["Alpha Beta", ""]]}))
+    monkeypatch.setattr("gradebot.telegram.automatic.discover_sheets", AsyncMock(side_effect=[tabs[:1], tabs]))
+    monkeypatch.setattr("gradebot.telegram.automatic.download_export", fetch)
+    await h.send(url, 999)
+    fetch.assert_not_called()
+    assert await h.state(999) is None
+    await h.send(url, 999)
+    context = h.dispatcher.fsm.get_context(bot=h.bot, chat_id=999, user_id=999)
+    assert (await context.get_data())["tabs"] == tabs[1:]

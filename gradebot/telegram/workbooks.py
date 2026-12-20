@@ -22,6 +22,8 @@ from ..sheets import (
     detect_layout,
     discover_sheets,
     fetch_sheet,
+    grade_tabs,
+    ignored_tab,
     sheet_url,
 )
 from ..structure import LEGACY_TITLE_SEPARATOR, TITLE_SEPARATOR
@@ -147,7 +149,7 @@ async def begin_workbook(
     busy: Message | None = None,
 ) -> None:
     """Start guided workbook setup from a sheet URL."""
-    all_tabs = await discover_sheets(ctx.monitor.session, url)
+    all_tabs = grade_tabs(await discover_sheets(ctx.monitor.session, url))
     tabs = (
         [tab for tab in all_tabs if sheet_url(tab["url"]) not in existing_urls] if existing_urls else all_tabs
     )
@@ -360,7 +362,7 @@ async def repair_sheet(callback: CallbackQuery, ctx: BotContext, state: FSMConte
     sheet_id = int(raw_id)
     pending = ctx.db.pending_repair(sheet_id)
     sheet = ctx.db.sheet(sheet_id, "approved")
-    if not sheet or not pending or pending["revision"] != revision:
+    if not sheet or ignored_tab(sheet["tab_name"]) or not pending or pending["revision"] != revision:
         await callback.answer(messages.render("structure.stale"), show_alert=True)
         return
     rows = json.loads(pending["rows"])
@@ -446,6 +448,8 @@ async def configure_proposal(callback: CallbackQuery, ctx: BotContext, state: FS
         try:
             selection = json.loads(row["parser_options"])
             if "tabs" in selection:
+                selection["selected"] = [i for i in selection["selected"]
+                                         if not ignored_tab(selection["tabs"][i]["name"])]
                 if not selection["selected"]:
                     await callback.message.answer(messages.render("replies.configure_proposal_3"))
                     return
@@ -490,7 +494,11 @@ async def save_title(message: Message, ctx: BotContext, state: FSMContext) -> No
             await begin_workbook(ctx, message, state, data["url"], busy=busy)
             busy = None
             return
-        tabs = await discover_sheets(ctx.monitor.session, data["url"])
+        tabs = grade_tabs(await discover_sheets(ctx.monitor.session, data["url"]))
+        if not tabs:
+            await state.clear()
+            await message.answer(messages.render("replies.no_grade_tabs"))
+            return
         if not ctx.db.authorized(message.from_user.id):
             await state.clear()
             await delete_temporary(busy)

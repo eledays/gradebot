@@ -6,6 +6,7 @@ from typing import NotRequired, TypedDict
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .messages import messages
+from .presentation import display_dates
 from .selection import selection_button
 from .sheets import column_letter
 
@@ -49,6 +50,7 @@ def column_picker(data: ColumnPickerData, *, check_emoji_id: str | None = None
              messages.render("replies.columns_picker_count", selected=len(selected), total=len(labels)), ""]
     buttons = []
     for index, label in labels[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
+        label = display_dates(label)
         caption = f"{'✅ ' if index in selected else ''}{column_letter(index)}: {label}"
         lines.append(_escaped_caption(caption[:220]))
         buttons.append([selection_button(f"{column_letter(index)}: {label}"[:60], prefix + str(index),

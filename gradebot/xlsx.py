@@ -9,7 +9,7 @@ from zipfile import ZipFile
 import aiohttp
 from openpyxl import load_workbook
 
-from .sheets import SheetError, _google_response
+from .sheets import SheetError, _google_response, ignored_tab
 from .structure import workbook_url
 
 Rows = list[list[str]]
@@ -61,6 +61,8 @@ def parse_export(payload: bytes, filename: str) -> Export:
             budget = 1_000_000
             chars = 10_000_000
             for tab in book.worksheets:
+                if ignored_tab(tab.title):
+                    continue
                 # Ignore inflated dimensions from blank formatted ranges.
                 tab.reset_dimensions()
                 rows: Rows = []

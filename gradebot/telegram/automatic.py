@@ -10,7 +10,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from ..autosetup import Roster
 from ..messages import messages
 from ..presentation import paginate
-from ..sheets import SheetError, discover_sheets, sheet_url
+from ..sheets import SheetError, discover_sheets, grade_tabs, sheet_url
 from ..structure import TITLE_SEPARATOR, workbook_url
 from ..xlsx import Export, download_export
 from .context import BotContext, delete_step, delete_temporary
@@ -42,7 +42,11 @@ async def start_import(message: Message, ctx: BotContext, state: FSMContext) -> 
             if cached:
                 tabs, book = cached.tabs, cached.book
             else:
-                tabs = await discover_sheets(session, url)
+                tabs = grade_tabs(await discover_sheets(session, url))
+                if not tabs:
+                    await state.clear()
+                    await message.answer(messages.render("replies.no_grade_tabs"))
+                    return
                 book = await download_export(session, url)
                 cache.put(url, tabs, book)
     except (SheetError, aiohttp.ClientError, TimeoutError, UnicodeError):

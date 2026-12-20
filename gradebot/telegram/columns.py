@@ -13,6 +13,7 @@ from ..messages import messages
 from ..sheets import (
     Sheet,
     SheetError,
+    ignored_tab,
 )
 from ..structure import header_signature
 from .context import BotContext, delete_step
@@ -27,7 +28,7 @@ async def columns_command(message: Message, ctx: BotContext, state: FSMContext) 
         await message.answer(messages.render("replies.columns_command_1"))
         return
     await state.clear()
-    rows = ctx.db.sheets_by_status("approved")
+    rows = ctx.db.approved_sheets_with_cache_time()
     if not rows:
         await message.answer(messages.render("replies.columns_command_2"))
         return
@@ -64,7 +65,7 @@ async def edit_columns(callback: CallbackQuery, ctx: BotContext, state: FSMConte
 async def open_saved_columns(ctx: BotContext, message: Message, state: FSMContext, sheet_id: int) -> None:
     """Load cached column choices for an approved sheet."""
     sheet = ctx.db.sheet(sheet_id, "approved")
-    if sheet is None:
+    if sheet is None or ignored_tab(sheet["tab_name"]):
         await message.answer(messages.render("replies.open_saved_columns_1"))
         return
     cached = ctx.db.cached_rows(sheet_id)

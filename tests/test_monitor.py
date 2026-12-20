@@ -408,3 +408,26 @@ async def test_delivery_uses_current_content_after_another_send(db: Database) ->
     bot.send_message.side_effect = send
     await Monitor(db, None, bot).deliver()
     assert sent == ["first", "updated"]
+
+
+async def test_iso_dates_are_display_only(db: Database) -> None:
+    """Render readable Telegram dates while keeping comparison keys stable."""
+    from gradebot.monitor import format_grades
+    from gradebot.presentation import display_dates
+
+    label = "2026-09-03T00:00:00 → ДЗ"
+    rows = parsed().rows
+    rows[0][1] = label
+    sheet = Sheet(rows)
+    db.cache(1, sheet)
+    monitor = Monitor(db, None, AsyncMock())
+    monitor.fetch = AsyncMock(return_value=sheet)
+    assert (await monitor.scan())["notifications"] == 1
+    assert "03.09.2026 → ДЗ" in monitor.bot.send_message.await_args.args[1]
+    report = (await monitor.inspect_user(123))[0]
+    assert label in report["grades"]
+    assert "03.09.2026 — ДЗ" in format_grades(report)
+    assert (await monitor.scan())["notifications"] == 0
+    assert display_dates("2026-09-03") == "03.09.2026"
+    assert display_dates("2026-09-03T11:30:00") == "03.09.2026 11:30"
+    assert display_dates("2026-02-30") == "2026-02-30"

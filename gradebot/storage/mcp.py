@@ -2,6 +2,7 @@ import sqlite3
 import time
 from collections.abc import Iterator, Sequence
 
+from ..sheets import ignored_tab
 from .connection import Connection
 
 
@@ -255,12 +256,12 @@ class McpStore(Connection):
     def mcp_sheet_rows(self, sheet_ids: Sequence[int] | None) -> Iterator[sqlite3.Row]:
         """Stream approved sheets with their matching cache and structure status."""
         filter_ids = "" if sheet_ids is None else f" AND s.id IN ({','.join('?' for _ in sheet_ids)})"
-        return iter(
-            self.conn.execute(
+        return (
+            row for row in self.conn.execute(
                 "SELECT s.*,c.fetched_at,c.rows AS cache_rows,"
                 "COALESCE(st.invalid,0) AS invalid FROM sheets s "
                 "LEFT JOIN sheet_cache c ON c.sheet_id=s.id LEFT JOIN sheet_structure st ON st.sheet_id=s.id "
                 f"WHERE s.status='approved'{filter_ids} ORDER BY s.workbook_id,s.id",
                 () if sheet_ids is None else sheet_ids,
-            )
+            ) if not ignored_tab(row["tab_name"])
         )

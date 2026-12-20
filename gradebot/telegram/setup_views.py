@@ -11,6 +11,7 @@ from aiogram.types import (
 
 from ..columns import ColumnPickerData, column_picker
 from ..messages import messages
+from ..presentation import display_dates
 from ..sheets import (
     Sheet,
     SheetError,
@@ -113,6 +114,7 @@ async def show_columns(
     )
     for column, label in list(parsed.labels.items())[:3]:
         value = " ".join(sample[column - 1].split()) if sample is not None and column <= len(sample) else ""
+        label, value = display_dates(label), display_dates(value)
         preview = (value[:60] + ("…" if len(value) > 60 else "")) if value else "пусто"
         lines.append(
             f"- {escape(label[:170])}: {escape(preview)}"
