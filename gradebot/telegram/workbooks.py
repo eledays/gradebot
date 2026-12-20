@@ -149,10 +149,8 @@ async def begin_workbook(
     busy: Message | None = None,
 ) -> None:
     """Start guided workbook setup from a sheet URL."""
-    all_tabs = grade_tabs(await discover_sheets(ctx.monitor.session, url))
-    tabs = (
-        [tab for tab in all_tabs if sheet_url(tab["url"]) not in existing_urls] if existing_urls else all_tabs
-    )
+    all_tabs = await discover_sheets(ctx.monitor.session, url)
+    tabs = [tab for tab in grade_tabs(all_tabs) if not existing_urls or sheet_url(tab["url"]) not in existing_urls]
     if not tabs:
         await state.clear()
         if busy is not None:

@@ -400,10 +400,10 @@ class Monitor:
                     current_names.update({export_url(tab["url"]): tab["name"] for tab in tabs})
                     eligible = grade_tabs(tabs)
                     if batch:
-                        batch.catalog[url] = eligible
+                        batch.catalog[url] = tabs
                         batch.tabs[url] = {export_url(tab["url"]): tab["name"] for tab in eligible}
                     cached = self.workbook_cache.get(url)
-                    if cached and cached.tabs != eligible:
+                    if cached and cached.tabs != tabs:
                         self.workbook_cache.invalidate(url)
                     workbooks.append((url, tabs))
             except Exception as exc:

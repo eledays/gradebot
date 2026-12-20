@@ -1551,7 +1551,39 @@ async def test_form_responses_do_not_enter_setup(dialog_bot, monkeypatch) -> Non
     monkeypatch.setattr("gradebot.telegram.automatic.download_export", fetch)
     await h.send(url, 999)
     fetch.assert_not_called()
+    assert "0 из 1" in h.replies()[-1] and "⏭️ Ответы на форму 1" in h.replies()[-1]
     assert await h.state(999) is None
     await h.send(url, 999)
+    assert "0 из 2" in h.replies()[-1] and "⏭️ Ответы на форму 1" in h.replies()[-1]
     context = h.dispatcher.fsm.get_context(bot=h.bot, chat_id=999, user_id=999)
     assert (await context.get_data())["tabs"] == tabs[1:]
+
+
+async def test_preview_counts_ignored_tabs_even_from_cache(dialog_bot, monkeypatch) -> None:
+    """Preserve workbook order and setup indices without loading Forms data."""
+    from gradebot.xlsx import Export
+
+    h = dialog_bot
+    h.db.register(123, "Alpha Beta")
+    url = "https://docs.google.com/spreadsheets/d/summary/edit"
+    tabs = [{"name": name, "url": f"{url}#gid={i}"} for i, name in enumerate(
+        ["A", "Ответы на форму <1>", "B"])]
+    book = Export("Test", {k: [["ФИО", "X"], ["Alpha Beta", ""]] for k in "AB"})
+    fetch = AsyncMock(return_value=book)
+    discover = AsyncMock(return_value=tabs)
+    monkeypatch.setattr("gradebot.telegram.automatic.discover_sheets", discover)
+    monkeypatch.setattr("gradebot.telegram.automatic.download_export", fetch)
+    context = h.dispatcher.fsm.get_context(bot=h.bot, chat_id=999, user_id=999)
+    for attempt in range(2):
+        await h.send(url, 999)
+        text = h.replies()[-1]
+        assert "2 из 3" in text
+        assert text.index("✅ A") < text.index("⏭️ Ответы на форму &lt;1&gt;") < text.index("✅ B")
+        data = await context.get_data()
+        assert data["selected"] == [0, 1]
+        assert [item["tab_name"] for item in data["configured"]] == ["A", "B"]
+        action = "autocancel" if attempt == 0 else "worksave"
+        await h.callback(f"{action}:{data['setup_token']}")
+    assert len(h.db.sheets_by_status("approved")) == 2
+    fetch.assert_awaited_once()
+    discover.assert_awaited_once()

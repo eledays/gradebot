@@ -605,7 +605,9 @@ next = "Далее →"
 
 [automatic]
 summary = "📊 <b>{title}</b>\nЛистов к добавлению — <b>{count} из {total}</b>"
-common = "\n<b>На каждом листе</b>\n👥 Совпадения с группой — <b>{matches} из {members}</b>\n➖ Исключено столбцов — <b>{excluded}</b>\n\n<b>Столбцы оценок по листам</b>"
+ignored = "⏭️ {tab} — пропущен (ответы на форму)"
+only_forms = "Листов к добавлению — <b>0 из {total}</b>"
+common = "\n<b>На каждом выбранном листе</b>\n👥 Совпадения с группой — <b>{matches} из {members}</b>\n➖ Исключено столбцов — <b>{excluded}</b>\n\n<b>Столбцы оценок по листам</b>"
 compact = "✅ {tab} — <b>{count}</b>"
 ready = "\n✅ <b>{tab}</b>\n👥 {matches} из {members}  ·  Столбцов <b>{count}</b>  ·  Исключено {excluded}"
 check = "❓ <b>{tab}</b> — нужна проверка"

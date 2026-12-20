@@ -6,6 +6,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from weakref import WeakValueDictionary
 
+from .sheets import grade_tabs
 from .structure import workbook_url
 from .xlsx import Export
 
@@ -51,7 +52,9 @@ class WorkbookCache:
         """Only publish complete exports, never combine different revisions."""
         base = workbook_url(url)
         self.entries.pop(base, None)
-        if not tabs or any(tab["name"] not in book.sheets for tab in tabs):
+        # Keep all names for the preview, but Forms rows are deliberately never parsed.
+        eligible = grade_tabs(tabs)
+        if not eligible or any(tab["name"] not in book.sheets for tab in eligible):
             return
         now = time.monotonic()
         for key in list(self.entries):

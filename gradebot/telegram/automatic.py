@@ -10,7 +10,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from ..autosetup import Roster
 from ..messages import messages
 from ..presentation import paginate
-from ..sheets import SheetError, discover_sheets, grade_tabs, sheet_url
+from ..sheets import SheetError, discover_sheets, grade_tabs, ignored_tab, sheet_url
 from ..structure import TITLE_SEPARATOR, workbook_url
 from ..xlsx import Export, download_export
 from .context import BotContext, delete_step, delete_temporary
@@ -40,15 +40,18 @@ async def start_import(message: Message, ctx: BotContext, state: FSMContext) -> 
         async with cache.lock(url):
             cached = cache.get(url)
             if cached:
-                tabs, book = cached.tabs, cached.book
+                all_tabs, book = cached.tabs, cached.book
             else:
-                tabs = grade_tabs(await discover_sheets(session, url))
-                if not tabs:
+                all_tabs = await discover_sheets(session, url)
+                if not grade_tabs(all_tabs):
                     await state.clear()
-                    await message.answer(messages.render("replies.no_grade_tabs"))
+                    lines = [messages.render("automatic.only_forms", total=len(all_tabs))]
+                    lines.extend(messages.render("automatic.ignored", tab=tab["name"]) for tab in all_tabs)
+                    for page in paginate(lines):
+                        await message.answer(page, parse_mode="HTML")
                     return
                 book = await download_export(session, url)
-                cache.put(url, tabs, book)
+                cache.put(url, all_tabs, book)
     except (SheetError, aiohttp.ClientError, TimeoutError, UnicodeError):
         await state.update_data(snapshot=None)
         await state.set_state(Dialog.title)
@@ -59,7 +62,7 @@ async def start_import(message: Message, ctx: BotContext, state: FSMContext) -> 
     if message.from_user.id != ctx.db.admin_id():
         await state.clear()
         return
-    await state.update_data(tabs=tabs, all_tabs=tabs, snapshot=book)
+    await state.update_data(tabs=grade_tabs(all_tabs), all_tabs=all_tabs, snapshot=book)
     title = book.title.strip()
     if not title or len(title) > 200 or "\n" in title or ctx.db.title_exists(title):
         await state.set_state(Dialog.title)
@@ -78,7 +81,7 @@ async def preview(message: Message, ctx: BotContext, state: FSMContext, title: s
     suggestions = await asyncio.to_thread(
         lambda: [roster.suggest(book.sheets.get(tab["name"], [])) for tab in tabs]
     )
-    # Collapse identical counts only when they describe every tab in the workbook.
+    # Setup indices refer only to eligible tabs, even when the preview includes Forms.
     compact = (len(tabs) > 1 and all(s.layout for s in suggestions)
                and len({(s.matches, s.excluded) for s in suggestions}) == 1)
     configured, lines = [], []
@@ -106,14 +109,20 @@ async def preview(message: Message, ctx: BotContext, state: FSMContext, title: s
     await state.update_data(title=title, selected=[item["index"] for item in configured],
                             configured=configured, setup_token=token, tab_page=0, review=review,
                             suggestions=[s.layout for s in suggestions])
-    if not configured:
-        await choose(message, state, "automatic.none" if names else "automatic.empty")
-        return
-    await state.set_state(Dialog.workbook_confirm)
+    by_url = {tab["url"]: line for tab, line in zip(tabs, lines, strict=True)}
+    lines = [
+        messages.render("automatic.ignored", tab=tab["name"]) if ignored_tab(tab["name"])
+        else by_url[tab["url"]]
+        for tab in data["all_tabs"]
+    ]
     if compact:
         lines.insert(0, messages.render("automatic.common", matches=suggestions[0].matches,
                                         members=len(names), excluded=suggestions[0].excluded))
-    lines.insert(0, messages.render("automatic.summary", title=title, count=len(configured), total=len(tabs)))
+    lines.insert(0, messages.render("automatic.summary", title=title, count=len(configured), total=len(data["all_tabs"])))
+    if not configured:
+        await choose(message, state, "automatic.none" if names else "automatic.empty", lines)
+        return
+    await state.set_state(Dialog.workbook_confirm)
     if review:
         lines.append(messages.render("automatic.help"))
     buttons = [[InlineKeyboardButton(text=messages.render(key), callback_data=f"{action}:{token}")]
@@ -128,11 +137,14 @@ async def preview(message: Message, ctx: BotContext, state: FSMContext, title: s
     await message.answer(pages[-1], parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
 
 
-async def choose(message: Message, state: FSMContext, prompt: str) -> None:
+async def choose(message: Message, state: FSMContext, prompt: str, lines: list[str] | None = None) -> None:
     """Keep proposed selections but validate every manually selected tab again."""
     data = await state.update_data(configured=[], setup_token=secrets.token_hex(8))
     await state.set_state(Dialog.sheet_selection)
-    await message.answer(messages.render(prompt), reply_markup=sheet_picker(data))
+    pages = paginate([*(lines or []), messages.render(prompt)])
+    for page in pages[:-1]:
+        await message.answer(page, parse_mode="HTML")
+    await message.answer(pages[-1], parse_mode="HTML", reply_markup=sheet_picker(data))
 
 
 async def change(callback: CallbackQuery, ctx: BotContext, state: FSMContext) -> None:
