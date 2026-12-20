@@ -34,6 +34,13 @@ async def start_import(message: Message, ctx: BotContext, state: FSMContext) -> 
     except SheetError as exc:
         await message.answer(messages.render("replies.link_invalid", reason=str(exc)), parse_mode="HTML")
         return
+    await import_url(message, ctx, state, url, message.from_user.id)
+
+
+async def import_url(message: Message, ctx: BotContext, state: FSMContext, url: str, user: int) -> None:
+    """Share the normal import flow with leader-only recommendation buttons."""
+    if user != ctx.db.admin_id():
+        return
     await state.clear()
     if any(workbook_url(w["url"]) == workbook_url(url) for w in ctx.db.extension_workbooks()):
         await message.answer(messages.render("automatic.existing"))
@@ -78,7 +85,7 @@ async def start_import(message: Message, ctx: BotContext, state: FSMContext) -> 
         return
     finally:
         await delete_temporary(busy)
-    if message.from_user.id != ctx.db.admin_id():
+    if user != ctx.db.admin_id():
         await state.clear()
         return
     await state.update_data(tabs=grade_tabs(all_tabs), all_tabs=all_tabs, snapshot=book)

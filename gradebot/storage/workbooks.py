@@ -201,6 +201,13 @@ class WorkbookStore(Connection):
                 (tab["name"], sheet_url(tab["url"]), base),
             )
 
+    def workbook_urls(self, *, approved_only: bool = False) -> set[str]:
+        """Read canonical file identifiers without loading any parsing options."""
+        query = "SELECT url FROM workbooks"
+        if approved_only:
+            query += " WHERE EXISTS (SELECT 1 FROM sheets WHERE workbook_id=workbooks.id AND status='approved')"
+        return {row["url"] for row in self.all(query)}
+
     def extension_workbooks(self) -> list[ExtensionWorkbook]:
         """List approved and empty workbooks that can accept new tabs."""
         return [

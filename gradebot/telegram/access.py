@@ -20,6 +20,7 @@ from ..sheets import (
     valid_name,
 )
 from .context import BotContext
+from .onboarding import welcome_leader
 from .states import Dialog
 from .ui import given_name, menu, registration_summary
 
@@ -64,6 +65,8 @@ async def start(message: Message, ctx: BotContext, state: FSMContext) -> None:
         parse_mode="HTML",
         reply_markup=menu(user_id == ctx.db.admin_id()),
     )
+    if message.from_user.id == ctx.db.admin_id():
+        await welcome_leader(message, ctx)
     summary = registration_summary(reports)
     lines = safe_lines(summary) if summary else []
     for report in reports:
@@ -90,6 +93,8 @@ async def admin_name(message: Message, ctx: BotContext, state: FSMContext) -> No
         parse_mode="HTML",
         reply_markup=menu(True),
     )
+    if message.from_user.id == ctx.db.admin_id():
+        await welcome_leader(message, ctx)
     summary = registration_summary(reports)
     if summary:
         await send_view(message, ctx.db, safe_lines(summary))

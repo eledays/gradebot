@@ -19,6 +19,7 @@ from . import (
     grades,
     guide,
     members,
+    onboarding,
     overview,
     preferences,
     proposals,
@@ -215,6 +216,7 @@ def create_router(
         configuration.workbook_columns, Dialog.sheet_columns, F.text, ~F.text.startswith("/")
     )
     router.callback_query.register(workbooks.review_uncertain, F.data.regexp("^autoreview:[a-f0-9]{16}$"))
+    router.callback_query.register(onboarding.choose, F.data.regexp("^suggest:[a-f0-9]{24}$"))
     router.callback_query.register(automatic.change, F.data.regexp("^auto(edit|rename|cancel):[a-f0-9]{16}$"))
     router.callback_query.register(workbooks.repair_sheet, F.data.regexp(r"^repair:[0-9]{1,18}:[a-f0-9]{16}$"))
     router.callback_query.register(workbooks.save_workbook, F.data.regexp("^worksave:[a-f0-9]{16}$"))
