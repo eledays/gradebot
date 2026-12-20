@@ -1610,3 +1610,30 @@ async def test_private_link_retries_without_asking_for_title(dialog_bot, status:
         assert "без входа" in h.replies()[-1] and "XLSX" not in h.replies()[-1]
     assert h.monitor.session.get.call_count == 2
     assert not h.db.extension_workbooks()
+
+
+async def test_tables_identifies_paused_sheet_and_offers_repair_only_to_leader(dialog_bot, monkeypatch):
+    """A fresh sibling cannot mask a paused sheet or lend it a timestamp."""
+    from gradebot.monitor import cache_caption
+    from gradebot.presentation import view_markup
+
+    h = dialog_bot
+    monkeypatch.setattr("gradebot.telegram.grades.time.time", lambda: 1000)
+    for i in (1, 2):
+        h.db.add_sheet(f"Course - Tab {i}", f"https://docs.google.com/spreadsheets/d/demo/edit#gid={i}",
+                       1, (1,), 999, "approved", parsed=Sheet([["ФИО", "A"], ["Alpha Beta", ""]]))
+        h.db.execute("UPDATE sheet_cache SET fetched_at=? WHERE sheet_id=?", (i * 500, i))
+    with h.db.conn:
+        h.db.conn.execute("INSERT INTO sheet_structure VALUES(1,'{}',1)")
+        h.db.stage_repair(1, [], "a" * 16)
+    for user in (999, 123):
+        await h.send("/tables", user)
+        text = h.replies()[-1]
+        assert "Tab 1</a> · ⚠️" in text and "Tab 2</a> · ⚠️" not in text
+        assert cache_caption({"fetched_at": 1000, "stale": True}) not in text
+        view = h.db.all("SELECT id FROM views WHERE owner=? ORDER BY rowid DESC", (user,))[0]
+        markup = view_markup(h.db, view["id"])
+        if user == 999:
+            assert markup.inline_keyboard[0][0].callback_data.startswith("repair:1:")
+        else:
+            assert markup is None

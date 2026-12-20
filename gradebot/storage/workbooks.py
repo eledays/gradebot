@@ -267,7 +267,10 @@ class WorkbookStore(Connection):
     def approved_sheets_with_cache_time(self) -> list[sqlite3.Row]:
         """List approved sheets and their cache timestamps in ID order."""
         rows = self.all(
-            "SELECT s.*,w.title AS workbook_title,c.fetched_at FROM sheets s "
+            "SELECT s.*,w.title AS workbook_title,c.fetched_at,COALESCE(st.invalid,0) AS invalid,"
+            "r.revision AS repair_revision FROM sheets s "
+            "LEFT JOIN sheet_structure st ON st.sheet_id=s.id "
+            "LEFT JOIN sheet_repairs r ON r.sheet_id=s.id "
             "JOIN workbooks w ON w.id=s.workbook_id "
             "LEFT JOIN sheet_cache c ON c.sheet_id=s.id "
             "WHERE s.status='approved' ORDER BY s.id"

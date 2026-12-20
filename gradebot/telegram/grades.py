@@ -113,26 +113,39 @@ async def tables(message: Message, ctx: BotContext) -> None:
     rows = ctx.db.approved_sheets_with_cache_time()
     lines = [bold("Таблицы группы"), ""]
     now = time.time()
+    actions = {}
+    leader = message.from_user.id == ctx.db.admin_id()
     for group in group_sheets(rows):
         if len(group) > 1:
             title = str(group[0]["workbook_title"])
             lines.append(bold(title))
+        timestamps, stale = [], []
         for row in group:
             title = row["tab_name"] if len(group) > 1 else row["title"]
-            lines.append(f"#{row['id']}: {table_link(title, row['url'])}")
-        timestamps = [row["fetched_at"] for row in group if row["fetched_at"] is not None]
-        lines.append(
-            cache_caption(
-                {
-                    "fetched_at": max(timestamps, default=None),
-                    "stale": any(
-                        row["fetched_at"] is None or now - row["fetched_at"] > ctx.monitor.interval * 2
-                        for row in group
-                    ),
-                }
-            )
-        )
+            anchor = f"#{row['id']}:"
+            line = f"{anchor} {table_link(title, row['url'])}"
+            timestamp = row["fetched_at"]
+            if timestamp is not None:
+                timestamps.append(timestamp)
+            if row["invalid"]:
+                line += messages.render("cache.layout")
+                if leader and row["repair_revision"]:
+                    actions[anchor] = [(messages.render("cache.repair", id=row["id"]),
+                                        f"repair:{row['id']}:{row['repair_revision']}")]
+            elif timestamp is None:
+                line += messages.render("cache.missing")
+            elif now - timestamp > ctx.monitor.interval * 2:
+                line += messages.render("cache.old")
+            if timestamp is not None and (row["invalid"] or now - timestamp > ctx.monitor.interval * 2):
+                stale.append(timestamp)
+            lines.append(line)
+        if stale and len(stale) < len(group):
+            lines.append(cache_caption({"fetched_at": min(stale), "stale": True},
+                                       label=messages.render("cache.oldest")))
+        else:
+            lines.append(cache_caption({"fetched_at": max(timestamps, default=None), "stale": bool(stale)}))
         if timestamps and len(timestamps) != len(group):
-            lines.append("Кэш загружен не для всех листов")
+            lines.append(messages.render("cache.partial"))
         lines.append("")
-    await send_view(message, ctx.db, lines if rows else [messages.render("replies.no_sheets")])
+    await send_view(message, ctx.db, lines if rows else [messages.render("replies.no_sheets")],
+                    admin=bool(actions), actions=actions or None)

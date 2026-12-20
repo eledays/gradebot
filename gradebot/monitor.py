@@ -296,9 +296,7 @@ class Monitor:
         """Read persisted cache only; never wait for Google or mutate it on /grades."""
         user = self.db.all("SELECT * FROM users WHERE telegram_id=?", (user_id,))[0]
         reports = []
-        for sheet in self.db.all("SELECT * FROM sheets WHERE status='approved'"):
-            if ignored_tab(sheet["tab_name"]):
-                continue
+        for sheet in self.db.approved_sheets_with_cache_time():
             cache = self.db.all("SELECT * FROM sheet_cache WHERE sheet_id=?", (sheet["id"],))
             status, grades, fetched_at = "unavailable", {}, None
             if cache:
@@ -321,7 +319,7 @@ class Monitor:
                     "status": status,
                     "grades": grades,
                     "fetched_at": fetched_at,
-                    "stale": fetched_at is None or time.time() - fetched_at > self.interval * 2,
+                    "stale": bool(sheet["invalid"]) or fetched_at is None or time.time() - fetched_at > self.interval * 2,
                 }
             )
         return reports

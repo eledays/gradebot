@@ -258,3 +258,23 @@ async def test_form_response_tabs_skip_refresh_and_reports(setup) -> None:
     monitor.discover.return_value = tabs("Лист 1")
     assert (await monitor.scan())["updated"] == 1
     assert len(await monitor.inspect_user(123)) == 1
+
+
+async def test_shortened_headers_recover_from_trusted_roster(setup) -> None:
+    """An unnamed identity column stays usable after optional columns disappear."""
+    from gradebot.sheets import SheetError
+
+    db, monitor = setup
+    old = [["Поток", "A", "B", "C"], ["Alpha Beta", "", "", ""], ["Gamma Delta", "", "", ""]]
+    db.cache(1, Sheet(old, 1, (1,), 1, (2, 4)))
+    db.execute("UPDATE sheets SET parser_options=? WHERE id=1",
+               (json.dumps(dict(header_start=1, grade_columns=[2, 4])),))
+    err = SheetError()
+    err.rows = [["Поток", "A", "B"], ["Other Person", "", ""], ["Gamma Delta", "", ""]]
+    monitor.fetch.side_effect = err
+    assert (await monitor.scan())["updated"] == 0
+    assert db.pending_repair(1)
+    err.rows = [row[:3] for row in old]
+    assert (await monitor.scan())["updated"] == 1
+    assert db.pending_repair(1) is None
+    assert json.loads(db.sheet(1, "approved")["parser_options"])["grade_columns"] == [2]

@@ -4,12 +4,46 @@ import re
 
 from .autosetup import Roster, service_label
 from .messages import messages
-from .sheets import Sheet, SheetError, column_letter, detect_layout
+from .sheets import Sheet, SheetError, column_letter, detect_layout, valid_name
 from .xlsx import Rows
+
+
+def reduced_layout(previous: Sheet, rows: Rows) -> Sheet | None:
+    """Retain selected paths when only uniquely named columns have disappeared."""
+    start = previous.header_start or previous.header_row
+    old = Sheet(previous.rows, previous.header_row, previous.name_columns, start)
+    current = Sheet(rows, previous.header_row, previous.name_columns, start)
+    if not set(current.labels.values()) < set(old.labels.values()):
+        return None
+    if any(re.search(r" \[столбец [A-Z]+\]$", label)
+           for table in (old, current) for label in table.labels.values()):
+        return None
+    # A cohort sheet may have too few registered members for initial discovery.
+    # Confirm the old name coordinates independently against the trusted cache.
+    def identities(sheet: Sheet) -> set[str]:
+        """Compare complete names locally without persisting any extra data."""
+        names = (" ".join(row[i - 1].strip() for i in sheet.name_columns)
+                 for row in sheet.rows[sheet.header_row:] if len(row) >= max(sheet.name_columns))
+        return {name.casefold() for name in names if valid_name(name)}
+
+    if len(identities(old) & identities(current)) < 2:
+        return None
+    selected = set(previous.labels.values())
+    grades = tuple(index for index, label in current.labels.items() if label in selected)
+    if not grades:
+        return None
+    return Sheet(rows, current.header_row, current.name_columns, start, grades)
 
 
 def repair_layout(previous: Sheet | None, rows: Rows, names: list[str]) -> Sheet | None:
     """Transfer only unambiguous header paths, never old physical positions."""
+    if previous:
+        try:
+            reduced = reduced_layout(previous, rows)
+        except SheetError:
+            reduced = None
+        if reduced:
+            return reduced
     try:
         if names:
             layout = Roster(names).suggest(rows).layout
