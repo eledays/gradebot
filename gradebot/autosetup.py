@@ -32,6 +32,11 @@ def signatures(name: str) -> set[tuple[str, ...]]:
     return {tuple(words), *combinations(words, 2)}
 
 
+def service_label(label: str) -> bool:
+    """Check every level of a header path for service fields."""
+    return any(_SERVICE.search(part.strip()) for part in label.split(" → "))
+
+
 class Roster:
     """Index only names from the current group for this import."""
 
@@ -110,7 +115,7 @@ class Roster:
         except (StopIteration, SheetError):
             return Suggestion(None, review=True)
         grades = tuple(c for c, label in sheet.labels.items()
-                       if not any(_SERVICE.search(part.strip()) for part in label.split(" → ")))
+                       if not service_label(label))
         if not grades:
             return Suggestion(None, review=True)
         layout["grade_columns"] = grades

@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+import secrets
 import sqlite3
 import time
 from collections.abc import Callable, Coroutine
@@ -19,10 +20,10 @@ from .db import Database
 from .logging_setup import audit
 from .messages import messages
 from .presentation import bold, paginate, safe_lines, table_link, view_markup
+from .repair import repair_layout, repair_summary
 from .sheets import IndexedSheetLookup, Sheet, SheetError, discover_sheets, export_url, fetch_sheet
 from .structure import (
     header_signature,
-    structure_message,
     workbook_changes,
     workbook_url,
 )
@@ -293,29 +294,54 @@ class Monitor:
             return None
         return await discover_sheets(self.session, url)
 
-    def record_structure(self, sheet: sqlite3.Row, rows: list[list[str]],
-                         invalid: bool = False) -> int:
-        """Compare sheet structure and queue an administrator alert if changed."""
+    def reconcile_structure(self, sheet: sqlite3.Row, rows: list[list[str]],
+                            parsed: Sheet | None) -> tuple[int, Sheet | None]:
+        """Resolve changed layouts before any fresh rows reach student comparisons."""
+        sheet_id = sheet["id"]
         options = json.loads(sheet["parser_options"])
         signature = header_signature(rows, sheet["header_row"], options.get("header_start"))
-        previous = self.db.all("SELECT * FROM sheet_structure WHERE sheet_id=?", (sheet["id"],))
-        old = json.loads(previous[0]["signature"]) if previous else None
-        was_invalid = bool(previous[0]["invalid"]) if previous else False
-        if old is None:
-            cache = self.db.all("SELECT rows FROM sheet_cache WHERE sheet_id=?", (sheet["id"],))
-            if cache:
-                old = header_signature(json.loads(cache[0]["rows"]), sheet["header_row"],
-                                       options.get("header_start"))
-        changed = (old is not None and old != signature) or invalid != was_invalid
-        admin = self.db.admin_id()
-        if changed and admin is not None:
-            self.db.queue(admin, structure_message(sheet, old, signature, invalid), kind="structure", admin=True)
-        self.db.conn.execute(
-            "INSERT INTO sheet_structure VALUES(?,?,?) ON CONFLICT(sheet_id) "
-            "DO UPDATE SET signature=excluded.signature,invalid=excluded.invalid",
-            (sheet["id"], json.dumps(signature), int(invalid)),
+        prior = self.db.all("SELECT * FROM sheet_structure WHERE sheet_id=?", (sheet_id,))
+        last = json.loads(prior[0]["signature"]) if prior else None
+        invalid = bool(prior and prior[0]["invalid"])
+        if parsed and last == signature and not invalid:
+            return 0, parsed
+        cached = self.db.cached_rows(sheet_id)
+        trusted_rows = json.loads(cached) if cached else None
+        baseline = (header_signature(trusted_rows, sheet["header_row"], options.get("header_start"))
+                    if trusted_rows else None)
+        if parsed and not invalid and (baseline is None or baseline == signature):
+            self.db.conn.execute("INSERT OR REPLACE INTO sheet_structure VALUES(?,?,0)",
+                                 (sheet_id, json.dumps(signature)))
+            return 0, parsed
+
+        previous = None
+        if trusted_rows:
+            previous = Sheet(trusted_rows, sheet["header_row"],
+                             tuple(json.loads(sheet["name_columns"])), **options)
+        # Recovery can also happen when the author restores the original header.
+        repaired = parsed if parsed and baseline == signature else repair_layout(
+            previous, rows, [member["name"] for member in self.db.member_rows()]
         )
-        return int(changed and admin is not None)
+        link = table_link(sheet["title"], sheet["url"])
+        if repaired:
+            self.db.apply_layout(sheet_id, repaired, time.time())
+            lines = [messages.render("structure.repaired"), link, *repair_summary(previous, repaired)]
+            actions = [[(messages.render("structure.check"), f"pick_columns:{sheet_id}")]]
+        else:
+            pending = self.db.pending_repair(sheet_id)
+            if pending and last == signature:
+                self.db.stage_repair(sheet_id, rows, pending["revision"])
+                return 0, None
+            revision = secrets.token_hex(8)
+            self.db.stage_repair(sheet_id, rows, revision)
+            self.db.conn.execute("INSERT OR REPLACE INTO sheet_structure VALUES(?,?,1)",
+                                 (sheet_id, json.dumps(signature)))
+            lines = [messages.render("structure.help"), link, messages.render("structure.uncertain")]
+            actions = [[(messages.render("structure.repair"), f"repair:{sheet_id}:{revision}")]]
+        admin = self.db.admin_id()
+        if admin is not None:
+            self.db.queue(admin, lines, kind="structure", admin=True, actions=actions)
+        return int(admin is not None), repaired
 
     async def scan(self, *, scheduled: bool = False, batch: RefreshBatch | None = None) -> ScanResult | None:
         """Refresh cached sheets and queue detected changes."""
@@ -345,7 +371,7 @@ class Monitor:
 
     async def _scan(self, batch: RefreshBatch | None = None) -> ScanResult:
         """Fetch all sheets and update persistent state under the monitor lock."""
-        fetched, failed, structures, workbooks = [], [], [], []
+        failed, structures, workbooks = [], [], []
         notifications = 0
         sheets = self.db.all("SELECT * FROM sheets WHERE status='approved'")
         if batch is None and self.session is not None:
@@ -374,12 +400,12 @@ class Monitor:
             try:
                 parsed = (await batch.sheet(self.session, sheet, self.workbook_cache)
                           if batch else await self.fetch(sheet))
-                fetched.append((sheet["id"], parsed, time.time()))
-                structures.append((sheet["id"], parsed.rows, False))
+                structures.append((sheet["id"], parsed.rows, parsed))
             except Exception as exc:
-                failed.append(sheet["title"])
                 if hasattr(exc, "rows"):
-                    structures.append((sheet["id"], exc.rows, True))
+                    structures.append((sheet["id"], exc.rows, None))
+                    continue
+                failed.append(sheet["title"])
                 audit("cache_refresh_failed", level=logging.WARNING, sheet_id=sheet["id"], error=exc)
         async with self.lock:
             with self.db.conn:
@@ -403,30 +429,44 @@ class Monitor:
                                           kind="structure", admin=True)
                             structure_notifications += 1
                     self.db.remember_workbook(url, tabs, replace=True)
-                for sheet_id, rows, invalid in structures:
-                    if sheet_id in active:
-                        structure_notifications += self.record_structure(active[sheet_id], rows, invalid)
-                users = self.db.notification_users()
-                fetched_by_id = {sheet_id: (parsed, timestamp) for sheet_id, parsed, timestamp in fetched}
+                fetched_by_id = {}
+                paused = {row["sheet_id"] for row in self.db.all("SELECT sheet_id FROM sheet_repairs")}
                 original = {sheet["id"]: sheet for sheet in sheets}
+                for sheet_id, rows, parsed in structures:
+                    if sheet_id not in active:
+                        continue
+                    sheet = active[sheet_id]
+                    # A manual repair completed during the download supersedes this read.
+                    if any(sheet[key] != original[sheet_id][key] for key in
+                           ("header_row", "name_columns", "parser_options")):
+                        continue
+                    notified, fresh = self.reconcile_structure(sheet, rows, parsed)
+                    structure_notifications += notified
+                    if fresh is None:
+                        failed.append(sheet["title"])
+                        paused.add(sheet_id)
+                        continue
+                    paused.discard(sheet_id)
+                    if fresh is not parsed:
+                        active[sheet_id] = self.db.sheet(sheet_id, "approved")
+                    fetched_by_id[sheet_id] = (fresh, time.time())
+                users = self.db.notification_users()
                 changes_by_user: dict[int, dict[int, list[tuple[str, str]]]] = {}
                 for sheet in sorted(active.values(), key=lambda item: item["id"]):
                     sheet_id = sheet["id"]
+                    if sheet_id in paused:
+                        continue
                     cache = self.db.all("SELECT rows FROM sheet_cache WHERE sheet_id=?", (sheet_id,))
                     fresh = fetched_by_id.get(sheet_id)
                     if fresh is None and not cache:
                         continue
                     if fresh is not None:
                         parsed, timestamp = fresh
-                        source = original[sheet_id]
                         name_columns = tuple(json.loads(sheet["name_columns"]))
                         options = json.loads(sheet["parser_options"])
                         grade_columns = options.get("grade_columns")
                         selected = tuple(grade_columns) if grade_columns is not None else None
-                        settings_changed = any(source[key] != sheet[key] for key in (
-                            "header_row", "name_columns", "parser_options",
-                        ))
-                        if (settings_changed or parsed.header_row != sheet["header_row"]
+                        if (parsed.header_row != sheet["header_row"]
                                 or parsed.name_columns != name_columns
                                 or parsed.header_start != options.get("header_start")
                                 or parsed.grade_columns != selected):
@@ -484,7 +524,7 @@ class Monitor:
         # must not keep the shared CSV batch alive or hold the refresh lock.
         if self.pacer is None:
             await self.deliver()
-        return {"updated": len(fetched), "failed": failed, "notifications": notifications,
+        return {"updated": len(fetched_by_id), "failed": failed, "notifications": notifications,
                 "structure_notifications": structure_notifications}
 
     async def deliver(self) -> None:

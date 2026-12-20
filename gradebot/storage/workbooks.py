@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import time
 from collections.abc import Sequence
 from contextlib import nullcontext
 
@@ -17,6 +18,7 @@ from ..structure import (
 )
 from .connection import Connection
 from .models import (
+    ConfiguredSheet,
     DuplicateTitleError,
     ExtensionWorkbook,
     RemovedSheet,
@@ -487,3 +489,63 @@ class WorkbookStore(Connection):
     def pending_sheet_ids(self) -> set[int]:
         """Return identifiers that still need moderation."""
         return {int(row["id"]) for row in self.all("SELECT id FROM sheets WHERE status='pending'")}
+
+    def pending_repair(self, sheet_id: int) -> sqlite3.Row | None:
+        """Return the last untrusted sheet separately from the student cache."""
+        rows = self.all("SELECT * FROM sheet_repairs WHERE sheet_id=?", (sheet_id,))
+        return rows[0] if rows else None
+
+    def stage_repair(self, sheet_id: int, rows: list[list[str]], revision: str) -> None:
+        """Refresh the draft rows without invalidating buttons on grade-only edits."""
+        self.conn.execute(
+            "INSERT INTO sheet_repairs VALUES(?,?,?,?) ON CONFLICT(sheet_id) DO UPDATE SET "
+            "revision=excluded.revision,rows=excluded.rows,fetched_at=excluded.fetched_at",
+            (sheet_id, revision, json.dumps(rows), time.time()),
+        )
+
+    def apply_layout(self, sheet_id: int, parsed: Sheet, fetched_at: float, *, manual: bool = False) -> None:
+        """Commit coordinates, cache and signature in the caller's refresh or repair transaction."""
+        options = {"header_start": parsed.header_start, "grade_columns": parsed.grade_columns}
+        old = self.sheet(sheet_id, "approved")
+        if old is None:
+            raise SheetError(messages.render("structure.stale"))
+        cached = self.cached_rows(sheet_id)
+        previous_labels = set()
+        if cached:
+            previous = Sheet(json.loads(cached), old["header_row"], tuple(json.loads(old["name_columns"])),
+                             **json.loads(old["parser_options"]))
+            previous_labels = set(previous.labels.values())
+        # A rename or manual selection must not reannounce existing grades as new.
+        if manual or previous_labels.difference(parsed.labels.values()):
+            for snapshot in self.all(
+                "SELECT s.user_id,s.grades,u.name FROM snapshots s JOIN users u ON s.user_id=u.id "
+                "WHERE s.sheet_id=?", (sheet_id,),
+            ):
+                status, current = parsed.lookup(snapshot["name"])
+                if status == "found":
+                    prior = json.loads(snapshot["grades"])
+                    baseline = {k: prior.get(k, "") if k in previous_labels else v for k, v in current.items()}
+                    self.conn.execute("UPDATE snapshots SET grades=? WHERE user_id=? AND sheet_id=?",
+                                      (json.dumps(baseline), snapshot["user_id"], sheet_id))
+        self.conn.execute("UPDATE sheets SET header_row=?,name_columns=?,parser_options=? WHERE id=?",
+                          (parsed.header_row, json.dumps(parsed.name_columns), json.dumps(options), sheet_id))
+        self.cache(sheet_id, parsed, fetched_at)
+        signature = header_signature(parsed.rows, parsed.header_row, parsed.header_start)
+        self.conn.execute("INSERT OR REPLACE INTO sheet_structure VALUES(?,?,0)",
+                          (sheet_id, json.dumps(signature)))
+        self.conn.execute("DELETE FROM sheet_repairs WHERE sheet_id=?", (sheet_id,))
+
+    def confirm_repair(self, sheet_id: int, revision: str, draft: ConfiguredSheet) -> None:
+        """Validate the button revision and apply the latest rows of that structure."""
+        with self.conn:
+            pending = self.pending_repair(sheet_id)
+            if not pending or pending["revision"] != revision:
+                raise SheetError(messages.render("structure.stale"))
+            rows = json.loads(pending["rows"])
+            if header_signature(rows, draft["header"], draft["header_start"]) != header_signature(
+                draft["rows"], draft["header"], draft["header_start"]
+            ):
+                raise SheetError(messages.render("structure.stale"))
+            parsed = Sheet(rows, draft["header"], tuple(draft["columns"]), draft["header_start"],
+                           tuple(draft["grade_columns"]))
+            self.apply_layout(sheet_id, parsed, pending["fetched_at"], manual=True)

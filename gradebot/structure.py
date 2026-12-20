@@ -4,8 +4,7 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from typing import TypeVar
 
-from .messages import messages
-from .presentation import bold, safe_lines, table_link
+from .presentation import safe_lines, table_link
 from .sheets import SheetError, detect_layout, sheet_url
 
 SheetRow = Mapping[str, object] | sqlite3.Row
@@ -82,20 +81,4 @@ def workbook_changes(old: Sequence[dict[str, str]], new: Sequence[dict[str, str]
     for url, name in old.items():
         if url not in new:
             lines.extend(safe_lines(f"Лист удалён или скрыт: {name}"))
-    return lines
-
-
-def structure_message(sheet: SheetRow, old: dict[str, object] | None,
-                      new: dict[str, object], invalid: bool = False) -> list[str]:
-    """Build a notification about a changed sheet structure."""
-    lines = [bold("Изменилась структура листа"), table_link(sheet["title"], sheet["url"])]
-    if old and old["width"] != new["width"]:
-        lines.extend(safe_lines(f"Число столбцов: {old['width']} → {new['width']}"))
-    if not old or old["headers"] != new["headers"]:
-        lines.append("Изменились заголовки, их порядок или число уровней")
-    if old and old["detected"] != new["detected"]:
-        lines.append("Изменилось расположение ФИО или строк заголовков")
-    if invalid:
-        lines.append("Текущие настройки больше не позволяют прочитать лист. Сохранён предыдущий кэш")
-    lines.append(messages.render("structure.reconfigure"))
     return lines

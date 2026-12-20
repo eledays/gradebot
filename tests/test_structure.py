@@ -70,8 +70,9 @@ async def test_header_edit_compared_with_existing_cache_on_first_scan(setup):
     result = await monitor.scan()
     assert result["structure_notifications"] == 1
     text = db.all("SELECT text FROM outbox WHERE kind='structure'")[0]["text"]
-    assert "Изменилась структура листа" in text and "Изменились заголовки" in text
-    assert "/addtab" in text
+    assert "Обновил настройки листа" in text and "ФИО в A" in text
+    assert "/addtab" not in text and "/remove" not in text
+    assert result["notifications"] == 0
     assert (await monitor.scan())["structure_notifications"] == 0
 
 
@@ -167,3 +168,74 @@ def test_saving_workbook_keeps_first_discovery_baseline(setup):
         db.remember_workbook(BASE + "/edit#gid=0", tabs("Первый"))
         db.remember_workbook(BASE + "/edit#gid=1", tabs("Первый", "Новый"))
     assert json.loads(db.all("SELECT tabs FROM workbook_watch")[0]["tabs"]) == tabs("Первый")
+
+
+async def test_repair_moves_names_and_keeps_only_selected_columns(setup) -> None:
+    """A parse failure can still recover without changing the sheet identity."""
+    from gradebot.sheets import SheetError
+
+    db, monitor = setup
+    old = [["ФИО", "A", "B"], ["Alpha Beta", "", ""]]
+    db.register(123, "Alpha Beta")
+    db.cache(1, Sheet(old, 1, (1,), 1, (2,)))
+    db.execute("UPDATE sheets SET parser_options=? WHERE id=1",
+               (json.dumps(dict(header_start=1, grade_columns=[2])),))
+    err = SheetError()
+    err.rows = [["Title"], ["B", "ФИО", "A"], ["", "Alpha Beta", ""]]
+    monitor.fetch.side_effect = err
+    result = await monitor.scan()
+    assert result["updated"] == 1 and result["failed"] == []
+    sheet = db.sheet(1, "approved")
+    assert sheet["header_row"] == 2 and json.loads(sheet["name_columns"]) == [2]
+    assert json.loads(sheet["parser_options"])["grade_columns"] == [3]
+    assert db.pending_repair(1) is None
+    monitor.fetch.side_effect = None
+    monitor.fetch.return_value = Sheet(err.rows, 2, (2,), 2, (3,))
+    assert (await monitor.scan())["structure_notifications"] == 0
+
+
+async def test_ambiguous_repair_waits_for_help_then_recovers(setup) -> None:
+    """Do not publish untrusted rows even if the previous coordinates still parse."""
+    db, monitor = setup
+    before = db.cached_rows(1)
+    monitor.fetch.return_value = Sheet([["ФИО", "A"], ["Alpha Beta", ""]])
+    result = await monitor.scan()
+    assert result["updated"] == 0 and result["notifications"] == 0
+    assert db.cached_rows(1) == before and db.pending_repair(1)
+    assert (await monitor.scan())["structure_notifications"] == 0
+    monitor.fetch.return_value = Sheet(json.loads(before))
+    assert (await monitor.scan())["structure_notifications"] == 1
+    assert db.pending_repair(1) is None
+    assert (await monitor.scan())["structure_notifications"] == 0
+
+
+async def test_explicit_all_tracks_renamed_headers_and_skips_contacts(setup) -> None:
+    """An all-grades setup survives a renamed header without a fake grade alert."""
+    db, monitor = setup
+    db.execute("UPDATE sheets SET parser_options=? WHERE id=1",
+               (json.dumps(dict(header_start=1, grade_columns=[2])),))
+    rows = json.loads(db.cached_rows(1))
+    rows[0] = ["ФИО", "Почта", "Работа"]
+    rows[1].insert(1, "")
+    monitor.fetch.return_value = Sheet(rows, 1, (1,), 1, (2,))
+    result = await monitor.scan()
+    assert result["updated"] == 1 and result["notifications"] == 0
+    assert json.loads(db.sheet(1, "approved")["parser_options"])["grade_columns"] == [3]
+    assert db.pending_repair(1) is None
+
+
+async def test_pending_repair_superseded_by_next_change(setup) -> None:
+    """Reject saving an earlier wizard after a new header replaced its draft."""
+    from gradebot.sheets import SheetError
+
+    db, monitor = setup
+    before = db.cached_rows(1)
+    monitor.fetch.return_value = Sheet([["ФИО", "A"], ["Alpha Beta", ""]])
+    await monitor.scan()
+    revision = db.pending_repair(1)["revision"]
+    monitor.fetch.return_value = Sheet([["ФИО", "B"], ["Alpha Beta", ""]])
+    await monitor.scan()
+    assert db.pending_repair(1)["revision"] != revision
+    with pytest.raises(SheetError):
+        db.confirm_repair(1, revision, {})
+    assert db.cached_rows(1) == before

@@ -216,6 +216,7 @@ def create_router(
     )
     router.callback_query.register(workbooks.review_uncertain, F.data.regexp("^autoreview:[a-f0-9]{16}$"))
     router.callback_query.register(automatic.change, F.data.regexp("^auto(edit|rename|cancel):[a-f0-9]{16}$"))
+    router.callback_query.register(workbooks.repair_sheet, F.data.regexp(r"^repair:[0-9]{1,18}:[a-f0-9]{16}$"))
     router.callback_query.register(workbooks.save_workbook, F.data.regexp("^worksave:[a-f0-9]{16}$"))
     router.callback_query.register(workbooks.configure_proposal, F.data.regexp("^configure:\\d+$"))
     router.message.register(

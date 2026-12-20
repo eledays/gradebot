@@ -1489,3 +1489,32 @@ async def test_repeated_link_uses_raw_export_but_rechecks_roster(dialog_bot, mon
         await h.callback("autocancel:" + data["setup_token"])
     discovery.assert_awaited_once()
     download.assert_awaited_once()
+
+
+async def test_leader_repairs_sheet_without_readding(dialog_bot) -> None:
+    """Keep original ID, reject unrelated users and invalidate the completed action."""
+    from gradebot.bot import Dialog
+
+    h = dialog_bot
+    h.db.register(123, "Alpha Beta")
+    old = Sheet([["ФИО", "A", "B"], ["Alpha Beta", "", ""]], 1, (1,), 1, (2,))
+    url = "https://docs.google.com/spreadsheets/d/example/edit"
+    sid = h.db.add_sheet("Course", url, 1, (1,), 999, "approved", parsed=old, notify=False)
+    h.monitor.fetch = AsyncMock(return_value=Sheet([["ФИО", "C"], ["Alpha Beta", ""]]))
+    await h.monitor.scan()
+    pending = h.db.pending_repair(sid)
+    action = f"repair:{sid}:{pending['revision']}"
+    await h.callback(action, 123)
+    assert await h.state(123) is None
+    await h.callback(action, 999)
+    assert await h.state(999) == Dialog.sheet_columns.state
+    context = h.dispatcher.fsm.get_context(bot=h.bot, chat_id=999, user_id=999)
+    token = (await context.get_data())["setup_token"]
+    await h.callback(f"sheetcfg:{token}:0:next")
+    await h.callback(f"worksave:{token}")
+    assert not h.db.pending_repair(sid)
+    assert json.loads(h.db.cached_rows(sid))[0] == ["ФИО", "C"]
+    assert len(h.db.sheets_by_status("approved")) == 1
+    await h.callback(action)
+    assert await h.state(999) is None
+    assert (await h.monitor.scan())["structure_notifications"] == 0

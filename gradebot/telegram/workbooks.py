@@ -351,6 +351,40 @@ async def retry_sheet(message: Message, ctx: BotContext, state: FSMContext) -> N
         await configure_next(ctx, message, state)
 
 
+async def repair_sheet(callback: CallbackQuery, ctx: BotContext, state: FSMContext) -> None:
+    """Open the existing setup wizard on the quarantined version of one sheet."""
+    _, raw_id, revision = callback.data.split(":")
+    if callback.from_user.id != ctx.db.admin_id() or not isinstance(callback.message, Message):
+        await callback.answer(messages.render("replies.add_1"), show_alert=True)
+        return
+    sheet_id = int(raw_id)
+    pending = ctx.db.pending_repair(sheet_id)
+    sheet = ctx.db.sheet(sheet_id, "approved")
+    if not sheet or not pending or pending["revision"] != revision:
+        await callback.answer(messages.render("structure.stale"), show_alert=True)
+        return
+    rows = json.loads(pending["rows"])
+    if len(rows) < 2:
+        await callback.answer(messages.render("structure.empty"), show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    await state.update_data(
+        repair_id=sheet_id, repair_revision=revision, title=sheet["title"],
+        tabs=[{"name": sheet["tab_name"] or sheet["title"], "url": sheet["url"]}],
+        selected=[0], configured=[], current_index=0, setup_token=secrets.token_hex(8),
+        raw_rows=rows, header=sheet["header_row"], columns=tuple(json.loads(sheet["name_columns"])),
+    )
+    try:
+        layout = detect_layout(rows)
+    except SheetError:
+        await request_layout(callback.message, state, automatic_failure=True)
+        return
+    await state.update_data(**layout)
+    await state.set_state(Dialog.sheet_columns)
+    await show_columns(ctx, callback.message, state)
+
+
 async def save_workbook(callback: CallbackQuery, ctx: BotContext, state: FSMContext) -> None:
     """Handle the save workbook interaction."""
     data = await state.get_data()
@@ -368,8 +402,15 @@ async def save_workbook(callback: CallbackQuery, ctx: BotContext, state: FSMCont
             if callback.from_user.id != ctx.db.admin_id() or term != ctx.db.moderation_scope():
                 await callback.answer(messages.render("replies.stale_action"), show_alert=True)
                 return
-            ctx.db.save_workbook(cast(WorkbookDraft, data), callback.from_user.id)
+            if data.get("repair_id"):
+                ctx.db.confirm_repair(data["repair_id"], data["repair_revision"], data["configured"][0])
+            else:
+                ctx.db.save_workbook(cast(WorkbookDraft, data), callback.from_user.id)
     except (DuplicateTitleError, sqlite3.IntegrityError, SheetError) as exc:
+        if data.get("repair_id"):
+            await state.clear()
+            await callback.answer(messages.render("structure.stale"), show_alert=True)
+            return
         await callback.answer(messages.render("replies.save_workbook_3"), show_alert=True)
         if isinstance(callback.message, Message):
             await callback.message.answer(
@@ -381,7 +422,9 @@ async def save_workbook(callback: CallbackQuery, ctx: BotContext, state: FSMCont
     await callback.answer(messages.render("replies.save_workbook_4"))
     if isinstance(callback.message, Message):
         await callback.message.edit_reply_markup(reply_markup=None)
-        await callback.message.answer(f"Добавлено листов: {len(data['configured'])}", reply_markup=menu(True))
+        text = (messages.render("structure.saved") if data.get("repair_id")
+                else f"Добавлено листов: {len(data['configured'])}")
+        await callback.message.answer(text, reply_markup=menu(True))
     await ctx.monitor.deliver()
 
 

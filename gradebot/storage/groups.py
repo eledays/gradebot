@@ -59,6 +59,8 @@ class GroupStore(Connection):
                 "DELETE FROM outbox WHERE kind IN ('structure','proposal') AND status='pending'"
             )
             self.conn.execute("DELETE FROM views WHERE admin=1")
+            # The new leader needs a fresh action on the next unresolved refresh.
+            self.conn.execute("DELETE FROM sheet_repairs")
 
     def health(self, now: float, interval: int) -> sqlite3.Row:
         """Report operational counts only, without identities, links or sheet contents."""
