@@ -1521,7 +1521,7 @@ async def test_leader_repairs_sheet_without_readding(dialog_bot) -> None:
 
 
 async def test_compact_workbook_preview(dialog_bot, monkeypatch) -> None:
-    """Show identical group and exclusion counts once without merging the individual totals."""
+    """Show group matches once even when different numbers of columns are excluded."""
     from gradebot.xlsx import Export
 
     h = dialog_bot
@@ -1530,12 +1530,13 @@ async def test_compact_workbook_preview(dialog_bot, monkeypatch) -> None:
     url = "https://docs.google.com/spreadsheets/d/book/edit"
     tabs = [{"name": name, "url": f"{url}#gid={i}"} for i, name in enumerate(["A & B", "C"])]
     book = Export("Book", {"A & B": [["ФИО", "№", "X"], ["Alpha Beta"]],
-                           "C": [["ФИО", "№", "X", "Y"], ["Alpha Beta"]]})
+                           "C": [["ФИО", "X", "Y"], ["Alpha Beta"]]})
     monkeypatch.setattr("gradebot.telegram.automatic.discover_sheets", AsyncMock(return_value=tabs))
     monkeypatch.setattr("gradebot.telegram.automatic.download_export", AsyncMock(return_value=book))
     await h.send(url, 999)
     text = h.replies()[-1]
-    assert text.count("1 из 2") == text.count("Исключено") == 1
+    assert text.count("1 из 2") == text.count("исключено 1") == 1
+    assert "исключено 0" not in text
     assert "✅ A &amp; B — <b>1</b>" in text and "✅ C — <b>2</b>" in text
 
 
@@ -1560,7 +1561,7 @@ async def test_form_responses_do_not_enter_setup(dialog_bot, monkeypatch) -> Non
 
 
 async def test_preview_counts_ignored_tabs_even_from_cache(dialog_bot, monkeypatch) -> None:
-    """Preserve workbook order and setup indices without loading Forms data."""
+    """Group ignored tabs last and preserve selection indices on cache hits."""
     from gradebot.xlsx import Export
 
     h = dialog_bot
@@ -1578,7 +1579,7 @@ async def test_preview_counts_ignored_tabs_even_from_cache(dialog_bot, monkeypat
         await h.send(url, 999)
         text = h.replies()[-1]
         assert "2 из 3" in text
-        assert text.index("✅ A") < text.index("⏭️ Ответы на форму &lt;1&gt;") < text.index("✅ B")
+        assert text.index("✅ A") < text.index("✅ B") < text.index("⏭️ Ответы на форму &lt;1&gt;")
         data = await context.get_data()
         assert data["selected"] == [0, 1]
         assert [item["tab_name"] for item in data["configured"]] == ["A", "B"]

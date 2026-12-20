@@ -18,6 +18,12 @@ from .states import Dialog
 from .tab_picker import sheet_picker
 
 
+def form_summary(tabs: list[dict[str, str]]) -> list[str]:
+    """Group ignored forms at the end without repeating the reason on each line."""
+    forms = [messages.render("automatic.ignored", tab=tab["name"]) for tab in tabs if ignored_tab(tab["name"])]
+    return [messages.render("automatic.forms", count=len(forms)), *forms] if forms else []
+
+
 async def start_import(message: Message, ctx: BotContext, state: FSMContext) -> None:
     """Accept a bare link only from the current group leader."""
     if message.from_user.id != ctx.db.admin_id():
@@ -46,7 +52,7 @@ async def start_import(message: Message, ctx: BotContext, state: FSMContext) -> 
                 if not grade_tabs(all_tabs):
                     await state.clear()
                     lines = [messages.render("automatic.only_forms", total=len(all_tabs))]
-                    lines.extend(messages.render("automatic.ignored", tab=tab["name"]) for tab in all_tabs)
+                    lines.extend(form_summary(all_tabs))
                     for page in paginate(lines):
                         await message.answer(page, parse_mode="HTML")
                     return
@@ -81,11 +87,9 @@ async def preview(message: Message, ctx: BotContext, state: FSMContext, title: s
     suggestions = await asyncio.to_thread(
         lambda: [roster.suggest(book.sheets.get(tab["name"], [])) for tab in tabs]
     )
-    # Setup indices refer only to eligible tabs, even when the preview includes Forms.
-    compact = (len(tabs) > 1 and all(s.layout for s in suggestions)
-               and len({(s.matches, s.excluded) for s in suggestions}) == 1)
-    configured, lines = [], []
-    review = []
+    # Group only the displayed rows. Selection callbacks still use the original eligible indices.
+    matches = {s.matches for s in suggestions if s.layout}
+    configured, ready, skipped, review = [], [], [], []
     for index, (tab, suggestion) in enumerate(zip(tabs, suggestions, strict=True)):
         name = tab["name"]
         if suggestion.layout:
@@ -94,31 +98,31 @@ async def preview(message: Message, ctx: BotContext, state: FSMContext, title: s
                 title=title if len(tabs) == 1 else title + TITLE_SEPARATOR + name,
                 **suggestion.layout,
             ))
-            count = len(suggestion.layout["grade_columns"])
-            if compact:
-                lines.append(messages.render("automatic.compact", tab=name, count=count))
-            else:
-                lines.append(messages.render("automatic.ready", tab=name, matches=suggestion.matches,
-                                             members=len(names), count=count, excluded=suggestion.excluded))
-        elif suggestion.review or name not in book.sheets:
+            line = messages.render("automatic.compact", tab=name, count=len(suggestion.layout["grade_columns"]))
+            if suggestion.excluded:
+                line += messages.render("automatic.excluded", count=suggestion.excluded)
+            if len(matches) > 1:
+                line += messages.render("automatic.matches", matches=suggestion.matches, members=len(names))
+            ready.append(line)
+        elif not names or suggestion.review or name not in book.sheets:
             review.append(index)
-            lines.append(messages.render("automatic.check", tab=name))
         else:
-            lines.append(messages.render("automatic.skip", tab=name))
+            skipped.append(messages.render("automatic.skip", tab=name))
     token = secrets.token_hex(8)
     await state.update_data(title=title, selected=[item["index"] for item in configured],
                             configured=configured, setup_token=token, tab_page=0, review=review,
                             suggestions=[s.layout for s in suggestions])
-    by_url = {tab["url"]: line for tab, line in zip(tabs, lines, strict=True)}
-    lines = [
-        messages.render("automatic.ignored", tab=tab["name"]) if ignored_tab(tab["name"])
-        else by_url[tab["url"]]
-        for tab in data["all_tabs"]
-    ]
-    if compact:
-        lines.insert(0, messages.render("automatic.common", matches=suggestions[0].matches,
-                                        members=len(names), excluded=suggestions[0].excluded))
-    lines.insert(0, messages.render("automatic.summary", title=title, count=len(configured), total=len(data["all_tabs"])))
+    lines = [messages.render("automatic.summary", title=title, count=len(ready), total=len(data["all_tabs"]))]
+    if len(matches) == 1:
+        lines.append(messages.render("automatic.common", matches=next(iter(matches)), members=len(names)))
+    if ready:
+        lines.extend([messages.render("automatic.columns"), *ready])
+    if review:
+        lines.append(messages.render("automatic.review_heading", count=len(review)))
+        lines.extend(messages.render("automatic.check", tab=tabs[i]["name"]) for i in review)
+    if skipped:
+        lines.extend([messages.render("automatic.skip_heading", count=len(skipped)), *skipped])
+    lines.extend(form_summary(data["all_tabs"]))
     if not configured:
         await choose(message, state, "automatic.none" if names else "automatic.empty", lines)
         return
