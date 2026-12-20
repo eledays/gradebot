@@ -36,8 +36,15 @@ async def start_import(message: Message, ctx: BotContext, state: FSMContext) -> 
     busy = await message.answer(messages.render("replies.busy"))
     try:
         session = ctx.monitor.session
-        tabs = await discover_sheets(session, url)
-        book = await download_export(session, url)
+        cache = ctx.monitor.workbook_cache
+        async with cache.lock(url):
+            cached = cache.get(url)
+            if cached:
+                tabs, book = cached.tabs, cached.book
+            else:
+                tabs = await discover_sheets(session, url)
+                book = await download_export(session, url)
+                cache.put(url, tabs, book)
     except (SheetError, aiohttp.ClientError, TimeoutError, UnicodeError):
         await state.update_data(snapshot=None)
         await state.set_state(Dialog.title)

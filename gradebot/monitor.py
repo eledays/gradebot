@@ -26,7 +26,8 @@ from .structure import (
     workbook_changes,
     workbook_url,
 )
-from .xlsx import download_export
+from .workbook_cache import Tabs, WorkbookCache
+from .xlsx import Export, download_export
 
 
 class CacheState(TypedDict):
@@ -130,6 +131,7 @@ class RefreshBatch:
         self.tasks: dict[tuple, asyncio.Task[Any]] = {}
         self.limit = limit or asyncio.Semaphore(4)
         self.tabs: dict[str, dict[str, str]] = {}
+        self.catalog: dict[str, Tabs] = {}
         self.indexes: dict[int, IndexedSheetLookup] = {}
 
     def lookup(self, sheet: Sheet) -> IndexedSheetLookup:
@@ -150,7 +152,8 @@ class RefreshBatch:
             self.tasks[key] = asyncio.create_task(read())
         return await self.tasks[key]
 
-    async def sheet(self, session: aiohttp.ClientSession, source: sqlite3.Row) -> Sheet:
+    async def sheet(self, session: aiohttp.ClientSession, source: sqlite3.Row,
+                    cache: WorkbookCache | None = None) -> Sheet:
         """Resolve Google gids via discovery, sharing only the export and identical reads."""
         url = source["url"]
         key = export_url(url)
@@ -158,8 +161,21 @@ class RefreshBatch:
         name = self.tabs.get(base, {}).get(key)
         rows = None
         if name:
+            async def fresh_export() -> Export:
+                """Always refresh live data, then make it available to new groups."""
+                if cache is None:
+                    return await download_export(session, url)
+                async with cache.lock(url):
+                    try:
+                        result = await download_export(session, url)
+                    except (SheetError, aiohttp.ClientError, TimeoutError):
+                        cache.invalidate(url)
+                        raise
+                    cache.put(url, self.catalog[base], result)
+                    return result
+
             try:
-                book = await self.once(("xlsx", base), lambda: download_export(session, url))
+                book = await self.once(("xlsx", base), fresh_export)
                 rows = book.sheets.get(name)
             except (SheetError, aiohttp.ClientError, TimeoutError):
                 pass
@@ -211,6 +227,7 @@ class Monitor:
                  bot: Bot, interval: int = 60) -> None:
         """Initialize this component and its state."""
         self.db, self.session, self.bot = db, session, bot
+        self.workbook_cache = WorkbookCache()
         self.interval = interval
         self.lock = asyncio.Lock()
         self.delivery_lock = asyncio.Lock()
@@ -342,15 +359,21 @@ class Monitor:
                     tabs = await self.discover(url + "/edit")
                 if tabs is not None:
                     if batch:
+                        batch.catalog[url] = tabs
                         batch.tabs[url] = {export_url(tab["url"]): tab["name"] for tab in tabs}
+                    cached = self.workbook_cache.get(url)
+                    if cached and cached.tabs != tabs:
+                        self.workbook_cache.invalidate(url)
                     workbooks.append((url, tabs))
             except Exception as exc:
+                self.workbook_cache.invalidate(url)
                 # A failed discovery is not evidence that tabs have disappeared.
                 audit("workbook_discovery_failed", level=logging.WARNING, error=exc)
         # Fetch outside the state lock: cached commands remain immediate during network outages.
         for sheet in sheets:
             try:
-                parsed = await batch.sheet(self.session, sheet) if batch else await self.fetch(sheet)
+                parsed = (await batch.sheet(self.session, sheet, self.workbook_cache)
+                          if batch else await self.fetch(sheet))
                 fetched.append((sheet["id"], parsed, time.time()))
                 structures.append((sheet["id"], parsed.rows, False))
             except Exception as exc:
@@ -592,6 +615,7 @@ class GroupMonitors:
         if db not in self.monitors:
             self.monitors[db] = Monitor(db, self.first.session, self.first.bot, self.first.interval)
             self.monitors[db].pacer = self.pacer
+            self.monitors[db].workbook_cache = self.first.workbook_cache
             self.pacer.paused_until = max(self.pacer.paused_until, self.monitors[db].delivery_after)
         return self.monitors[db]
 

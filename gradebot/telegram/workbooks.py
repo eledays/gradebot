@@ -231,7 +231,15 @@ async def configure_next(ctx: BotContext, message: Message, state: FSMContext) -
         if "snapshot" not in data and ctx.monitor.session is not None:
             # Extensions and approved proposals join the same download path on first selection.
             try:
-                snapshot = await download_export(ctx.monitor.session, tab["url"])
+                cache = ctx.monitor.workbook_cache
+                async with cache.lock(tab["url"]):
+                    cached = cache.get(tab["url"])
+                    if cached and cached.tabs == data.get("all_tabs", data["tabs"]):
+                        snapshot = cached.book
+                    else:
+                        snapshot = await download_export(ctx.monitor.session, tab["url"])
+                        if data.get("all_tabs"):
+                            cache.put(tab["url"], data["all_tabs"], snapshot)
             except (SheetError, aiohttp.ClientError, TimeoutError, UnicodeError):
                 snapshot = None
             await state.update_data(snapshot=snapshot)

@@ -1465,3 +1465,27 @@ async def test_review_only_uncertain_tabs(dialog_bot, monkeypatch) -> None:
     assert await h.state(999) == Dialog.workbook_confirm.state
     await h.callback("worksave:" + data["setup_token"])
     assert h.db.extension_workbooks()[0]["existing_urls"] == [tabs[0]["url"]]
+
+
+async def test_repeated_link_uses_raw_export_but_rechecks_roster(dialog_bot, monkeypatch) -> None:
+    """Reuse only source data when the leader resubmits another gid after cancelling."""
+    from gradebot.xlsx import Export
+
+    h = dialog_bot
+    url = "https://docs.google.com/spreadsheets/d/book/edit"
+    tabs = [{"name": name, "url": f"{url}#gid={i}"} for i, name in enumerate("AB")]
+    book = Export("Book", {"A": [["ФИО", "Тест"], ["Alpha Beta", ""]],
+                           "B": [["ФИО", "Тест"], ["Gamma Delta", ""]]})
+    discovery = AsyncMock(return_value=tabs)
+    download = AsyncMock(return_value=book)
+    monkeypatch.setattr("gradebot.telegram.automatic.discover_sheets", discovery)
+    monkeypatch.setattr("gradebot.telegram.automatic.download_export", download)
+    context = h.dispatcher.fsm.get_context(bot=h.bot, chat_id=999, user_id=999)
+    for i, name in enumerate(["Alpha Beta", "Gamma Delta"]):
+        h.db.register(123, name)
+        await h.send(tabs[i]["url"], 999)
+        data = await context.get_data()
+        assert data["selected"] == [i]
+        await h.callback("autocancel:" + data["setup_token"])
+    discovery.assert_awaited_once()
+    download.assert_awaited_once()

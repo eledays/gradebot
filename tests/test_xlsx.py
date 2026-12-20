@@ -41,3 +41,53 @@ def test_invalid_export() -> None:
     """Reject an HTML error page."""
     with pytest.raises(SheetError):
         parse_export(b"<html>", "")
+
+
+def test_cache_requires_complete_fresh_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A different gid shares the file but incomplete or expired exports are ignored."""
+    from gradebot.workbook_cache import WorkbookCache
+    from gradebot.xlsx import Export
+
+    cache = WorkbookCache()
+    url = "https://docs.google.com/spreadsheets/d/book/edit"
+    tabs = [{"name": name, "url": f"{url}#gid={i}"} for i, name in enumerate("AB")]
+    book = Export("Book", {"A": [], "B": []})
+    monkeypatch.setattr("gradebot.workbook_cache.time.monotonic", lambda: 10)
+    cache.put(url, tabs, book)
+    assert cache.get(tabs[1]["url"]).book is book
+    assert cache.get(url.replace("book", "other")) is None
+    cache.put(url, tabs, Export("Book", {"A": []}))
+    assert cache.get(url) is None
+    cache.put(url, tabs, book)
+    monkeypatch.setattr("gradebot.workbook_cache.time.monotonic", lambda: 311)
+    assert cache.get(url) is None
+
+
+async def test_refresh_seeds_other_group_import(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refresh replaces old data even if the previous export is still warm."""
+    from gradebot.db import Database
+    from gradebot.monitor import GroupMonitors, Monitor
+    from gradebot.xlsx import Export
+
+    a, b = Database(":memory:"), Database(":memory:")
+    first = Monitor(a, AsyncMock(), AsyncMock())
+    other = GroupMonitors(first).get(b)
+    url = "https://docs.google.com/spreadsheets/d/book/edit#gid=42"
+    tabs = [{"name": "A", "url": url}]
+    a.add_sheet("Custom", url, 1, (1,), 1, "approved", notify=False)
+    first.discover = AsyncMock(return_value=tabs)
+    book = Export("Original", {"A": [["A", "B"], ["", ""]]})
+    download = AsyncMock(return_value=book)
+    monkeypatch.setattr("gradebot.monitor.download_export", download)
+    try:
+        await first.scan()
+        assert other.workbook_cache.get(url).book is book
+        await first.scan()
+        assert download.await_count == 2
+        first.discover.side_effect = SheetError()
+        monkeypatch.setattr("gradebot.monitor.fetch_sheet", AsyncMock(side_effect=SheetError()))
+        await first.scan()
+        assert other.workbook_cache.get(url) is None
+    finally:
+        a.close()
+        b.close()

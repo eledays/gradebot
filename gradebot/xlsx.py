@@ -1,7 +1,7 @@
 """Bounded Google workbook exports. Google gid is independent of Excel sheetId."""
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from io import BytesIO
 from zipfile import ZipFile
@@ -21,6 +21,12 @@ class Export:
 
     title: str
     sheets: dict[str, Rows]
+    weight: int = field(init=False, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        """Estimate retained list and string storage once in the parser thread."""
+        self.weight = sum(80 + 96 * len(row) + 4 * sum(map(len, row))
+                          for rows in self.sheets.values() for row in rows)
 
 
 def cell_text(value: object) -> str:
