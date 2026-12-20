@@ -50,6 +50,8 @@ def apply_observations(db: Database, workbook_id: int, observations: list[Observ
     admin = db.admin_id()
     notified = set()
     added = []
+    details = []
+    actions = {}
     for item in observations:
         state = states.get(item.url)
         if state == "excluded" or db.all("SELECT 1 FROM sheets WHERE url=?", (item.url,)):
@@ -83,11 +85,14 @@ def apply_observations(db: Database, workbook_id: int, observations: list[Observ
                 if status == "found":
                     db.snapshot(user["telegram_id"], sheet_id, grades, [])
             added.append((title, item.url))
-            db.queue(admin, [messages.render("structure.joined"), link,
-                             messages.render("structure.joined_details", matches=item.matches,
-                                             count=len(parsed.labels))],
-                     kind="structure", admin=True,
-                     actions=[[(messages.render("structure.check"), f"pick_columns:{sheet_id}")]])
+            anchor = f"#{sheet_id}"
+            details.extend(["", f"{anchor} {link}", messages.render(
+                "structure.joined_details", matches=item.matches, count=len(parsed.labels))])
+            actions[anchor] = [(messages.render("structure.check_sheet", id=sheet_id),
+                                f"pick_columns:{sheet_id}")]
         notified.add(item.url)
-    db.broadcast_sheets(added)
+    if added:
+        db.queue(admin, [messages.render("structure.joined", count=len(added)), *details],
+                 kind="structure", admin=True, actions=actions)
+        db.broadcast_sheets(added, skip=admin)
     return notified, len(added)

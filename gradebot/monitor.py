@@ -135,6 +135,26 @@ def subject_pages(report: GradeReport) -> list[str]:
 T = TypeVar("T")
 
 
+def comparable(value: str) -> str | Decimal:
+    """Compare localized CSV numbers and dates with raw Excel values without rounding."""
+    number = value.strip().replace(",", ".")
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?\s*%?", number):
+        if number.endswith("%"):
+            return Decimal(number[:-1].strip() + "e-2")
+        return Decimal(number)
+    return display_dates(value)
+
+
+def changed_grades(previous: dict[str, str], grades: dict[str, str]) -> list[tuple[str, str]]:
+    """Keep raw labels for delivery and avoid conflating duplicate localized labels."""
+    if previous.keys() != grades.keys():
+        old = {display_dates(k): v for k, v in previous.items()}
+        if len(old) == len(previous) and len({display_dates(k) for k in grades}) == len(grades):
+            previous = {k: old.get(display_dates(k), "") for k in grades}
+    return [(k, v or "оценка удалена") for k, v in grades.items()
+            if previous.get(k, "") != v and comparable(previous.get(k, "")) != comparable(v)]
+
+
 class RefreshBatch:
     """Share downloads across scheduled scans, never their snapshots or notifications."""
 
@@ -447,6 +467,10 @@ class Monitor:
                 ))
         async with self.lock:
             with self.db.conn:
+                # A sqlite context alone starts no transaction until the first write.
+                # Nested add_sheet must not commit before snapshots and outbox records.
+                if not self.db.conn.in_transaction:
+                    self.db.conn.execute("BEGIN")
                 structure_notifications = 0
                 attached = 0
                 if observations and roster_names != [row["name"] for row in self.db.member_rows()]:
@@ -544,11 +568,7 @@ class Monitor:
                             continue
                         previous_json = snapshots.get(user_id)
                         previous = json.loads(previous_json) if previous_json is not None else {}
-                        values = [
-                            (column, value or "оценка удалена")
-                            for column, value in grades.items()
-                            if previous.get(column, "") != value
-                        ]
+                        values = changed_grades(previous, grades)
                         if values:
                             changes_by_user.setdefault(user_id, {})[sheet_id] = values
                         if user_id not in snapshots or previous != grades:

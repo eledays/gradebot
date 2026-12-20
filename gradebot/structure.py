@@ -4,7 +4,7 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from typing import TypeVar
 
-from .presentation import safe_lines, table_link
+from .presentation import display_dates, safe_lines, table_link
 from .sheets import SheetError, detect_layout, ignored_tab, sheet_url
 
 SheetRow = Mapping[str, object] | sqlite3.Row
@@ -54,7 +54,7 @@ def header_signature(rows: list[list[str]], header_row: int,
     """Summarize layout and headers without student grade data."""
     width = max((len(row) for row in rows), default=0)
     start = header_start or header_row
-    headers = [[value.strip() for value in row] for row in rows[start - 1:header_row]]
+    headers = [[display_dates(value.strip()) for value in row] for row in rows[start - 1:header_row]]
     # CSV padding is irrelevant; the overall width is tracked separately.
     for row in headers:
         while row and not row[-1]:

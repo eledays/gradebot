@@ -125,3 +125,33 @@ async def test_missing_export_cannot_reuse_old_roster_match(monkeypatch: pytest.
         csv.assert_awaited_once()
     finally:
         db.close()
+
+
+async def test_atomic_arrivals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retry a failed announcement without leaving unannounced sheets behind."""
+    db = register_group(":memory:", "Alpha Beta")
+    db.register_admin(999, None, "Gamma Delta")
+    tabs = [*TABS, {"name": "Final", "url": BASE + "8"}]
+    book = export("Alpha Beta")
+    book.sheets["Final"] = book.sheets["Quiz"]
+    monkeypatch.setattr("gradebot.monitor.discover_sheets", AsyncMock(return_value=tabs))
+    monkeypatch.setattr("gradebot.monitor.download_export", AsyncMock(return_value=book))
+    monitor = Monitor(db, AsyncMock(), AsyncMock())
+    try:
+        db.remember_workbook(BASE + "0", TABS[:1])
+        db.conn.commit()
+        with monkeypatch.context() as patch:
+            def fail(*args: object, **kwargs: object) -> None:
+                """Simulate a failed outbox write."""
+                raise RuntimeError("write failed")
+
+            patch.setattr(db, "queue", fail)
+            with pytest.raises(RuntimeError):
+                await monitor.scan()
+        assert len(db.sheets_by_status("approved")) == 1
+        await monitor.scan()
+        assert len(db.sheets_by_status("approved")) == 3
+        assert len(db.all("SELECT id FROM outbox WHERE user_id=999")) == 1
+        assert len(db.all("SELECT id FROM outbox WHERE kind='table' AND user_id=123")) == 1
+    finally:
+        db.close()

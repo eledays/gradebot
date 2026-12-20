@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import TypedDict
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import aiohttp
 from aiogram.client.session.aiohttp import AiohttpSession
@@ -44,9 +44,8 @@ def proxy_options(url: str | None) -> ProxyOptions | None:
             raise ValueError
         username = unquote(parts.username) if parts.username is not None else None
         password = unquote(parts.password) if parts.password is not None else None
-        if username is not None:
-            # Aiogram accepts an explicit BasicAuth pair, preserving URL-escaped credentials.
-            aiohttp.BasicAuth(username, password or "")
+        if username and ":" in username:
+            raise ValueError
         return {
             "proxy_type": ProxyType.SOCKS5,
             "host": parts.hostname,
@@ -68,12 +67,11 @@ async def network_sessions(proxy_url: str | None = None) -> AsyncIterator[tuple[
         host = options["host"]
         if ":" in host:
             host = f"[{host}]"
-        telegram_proxy = f"socks5://{host}:{options['port']}"
+        auth = ""
         if options["username"] is not None:
-            telegram_proxy = (
-                telegram_proxy,
-                aiohttp.BasicAuth(options["username"], options["password"] or ""),
-            )
+            # Aiogram decodes each URL component once before SOCKS authentication.
+            auth = f"{quote(options['username'], safe='')}:{quote(options['password'] or '', safe='')}@"
+        telegram_proxy = f"socks5://{auth}{host}:{options['port']}"
     async with AiohttpSession(proxy=telegram_proxy) as telegram:
         if options:
             connector = ProxyConnector(**options)

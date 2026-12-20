@@ -431,3 +431,17 @@ async def test_iso_dates_are_display_only(db: Database) -> None:
     assert display_dates("2026-09-03") == "03.09.2026"
     assert display_dates("2026-09-03T11:30:00") == "03.09.2026 11:30"
     assert display_dates("2026-02-30") == "2026-02-30"
+
+
+def test_export_format_changes() -> None:
+    """CSV display formatting alone should not trigger repairs or grade updates."""
+    from gradebot.monitor import changed_grades
+    from gradebot.structure import header_signature
+
+    iso, local = "2026-09-03T00:00:00", "03.09.2026"
+    assert header_signature([[iso]], 1) == header_signature([[local]], 1)
+    excel = {iso: "0.85", "B": "3.0", "C": "2.5"}
+    csv = {local: "85 %", "B": "3", "C": "2,5"}
+    assert not changed_grades(excel, csv)
+    assert not changed_grades(csv, excel)
+    assert changed_grades(excel, {**csv, "C": "0"}) == [("C", "0")]

@@ -131,7 +131,7 @@ class NotificationStore(Connection):
         """Queue a new-sheet announcement for active users."""
         self.broadcast_sheets([(title, url)])
 
-    def broadcast_sheets(self, sheets: Sequence[tuple[str, str]]) -> None:
+    def broadcast_sheets(self, sheets: Sequence[tuple[str, str]], *, skip: int | None = None) -> None:
         """Queue one announcement per user for all newly approved sheets."""
         if not sheets:
             return
@@ -139,7 +139,8 @@ class NotificationStore(Connection):
         key = "notifications.new_sheet" if len(sheets) == 1 else "notifications.new_sheets"
         announcement = [messages.render(key), *links]
         for user in self.notification_users():
-            self.queue(user["telegram_id"], announcement, kind="table")
+            if user["telegram_id"] != skip:
+                self.queue(user["telegram_id"], announcement, kind="table")
 
     def view(self, view_id: str) -> sqlite3.Row | None:
         """Return a saved pagination view."""

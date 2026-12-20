@@ -93,21 +93,26 @@ async def run_bot(
                             await legacy.stop_polling()
 
         async with web as http_task:
-            refresh = asyncio.create_task(monitors.run(groups.stores))
-            try:
-                if http_task is None:
-                    await poll()
-                else:
-                    polling = asyncio.create_task(poll())
-                    done, _ = await asyncio.wait((polling, http_task), return_when=asyncio.FIRST_COMPLETED)
-                    if http_task in done:
-                        if not polling.done():
-                            await dispatcher.stop_polling()
-                            await polling
-                        await http_task
-                        raise RuntimeError("The MCP HTTP server stopped unexpectedly")
-                    await polling
-            finally:
-                refresh.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await refresh
+            async with asyncio.TaskGroup() as workers:
+                refresh = workers.create_task(supervise_refresh(monitors, groups))
+                try:
+                    if http_task is None:
+                        await poll()
+                    else:
+                        polling = workers.create_task(poll())
+                        done, _ = await asyncio.wait((polling, http_task), return_when=asyncio.FIRST_COMPLETED)
+                        if http_task in done:
+                            if not polling.done():
+                                await dispatcher.stop_polling()
+                                await polling
+                            await http_task
+                            raise RuntimeError("The MCP HTTP server stopped unexpectedly")
+                        await polling
+                finally:
+                    refresh.cancel()
+
+
+async def supervise_refresh(monitors: GroupMonitors, groups: Groups) -> None:
+    """Stop polling on unexpected worker termination so the service manager can restart both."""
+    await monitors.run(groups.stores)
+    raise RuntimeError("The refresh worker stopped unexpectedly")
