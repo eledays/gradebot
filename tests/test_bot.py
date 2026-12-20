@@ -1518,3 +1518,22 @@ async def test_leader_repairs_sheet_without_readding(dialog_bot) -> None:
     await h.callback(action)
     assert await h.state(999) is None
     assert (await h.monitor.scan())["structure_notifications"] == 0
+
+
+async def test_compact_workbook_preview(dialog_bot, monkeypatch) -> None:
+    """Show identical group and exclusion counts once without merging the individual totals."""
+    from gradebot.xlsx import Export
+
+    h = dialog_bot
+    h.db.register(123, "Alpha Beta")
+    h.db.register(456, "Gamma Delta")
+    url = "https://docs.google.com/spreadsheets/d/book/edit"
+    tabs = [{"name": name, "url": f"{url}#gid={i}"} for i, name in enumerate(["A & B", "C"])]
+    book = Export("Book", {"A & B": [["ФИО", "№", "X"], ["Alpha Beta"]],
+                           "C": [["ФИО", "№", "X", "Y"], ["Alpha Beta"]]})
+    monkeypatch.setattr("gradebot.telegram.automatic.discover_sheets", AsyncMock(return_value=tabs))
+    monkeypatch.setattr("gradebot.telegram.automatic.download_export", AsyncMock(return_value=book))
+    await h.send(url, 999)
+    text = h.replies()[-1]
+    assert text.count("1 из 2") == text.count("Исключено") == 1
+    assert "✅ A &amp; B — <b>1</b>" in text and "✅ C — <b>2</b>" in text

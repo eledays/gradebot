@@ -74,6 +74,9 @@ async def preview(message: Message, ctx: BotContext, state: FSMContext, title: s
     suggestions = await asyncio.to_thread(
         lambda: [roster.suggest(book.sheets.get(tab["name"], [])) for tab in tabs]
     )
+    # Collapse identical counts only when they describe every tab in the workbook.
+    compact = (len(tabs) > 1 and all(s.layout for s in suggestions)
+               and len({(s.matches, s.excluded) for s in suggestions}) == 1)
     configured, lines = [], []
     review = []
     for index, (tab, suggestion) in enumerate(zip(tabs, suggestions, strict=True)):
@@ -84,9 +87,12 @@ async def preview(message: Message, ctx: BotContext, state: FSMContext, title: s
                 title=title if len(tabs) == 1 else title + TITLE_SEPARATOR + name,
                 **suggestion.layout,
             ))
-            lines.append(messages.render("automatic.ready", tab=name, matches=suggestion.matches,
-                                         count=len(suggestion.layout["grade_columns"]),
-                                         excluded=suggestion.excluded))
+            count = len(suggestion.layout["grade_columns"])
+            if compact:
+                lines.append(messages.render("automatic.compact", tab=name, count=count))
+            else:
+                lines.append(messages.render("automatic.ready", tab=name, matches=suggestion.matches,
+                                             members=len(names), count=count, excluded=suggestion.excluded))
         elif suggestion.review or name not in book.sheets:
             review.append(index)
             lines.append(messages.render("automatic.check", tab=name))
@@ -100,8 +106,10 @@ async def preview(message: Message, ctx: BotContext, state: FSMContext, title: s
         await choose(message, state, "automatic.none" if names else "automatic.empty")
         return
     await state.set_state(Dialog.workbook_confirm)
-    lines.insert(0, messages.render("automatic.summary", title=title, count=len(configured),
-                                    total=len(tabs), members=len(names)))
+    if compact:
+        lines.insert(0, messages.render("automatic.common", matches=suggestions[0].matches,
+                                        members=len(names), excluded=suggestions[0].excluded))
+    lines.insert(0, messages.render("automatic.summary", title=title, count=len(configured), total=len(tabs)))
     if review:
         lines.append(messages.render("automatic.help"))
     buttons = [[InlineKeyboardButton(text=messages.render(key), callback_data=f"{action}:{token}")]
