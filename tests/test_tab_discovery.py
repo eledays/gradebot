@@ -155,3 +155,21 @@ async def test_atomic_arrivals(monkeypatch: pytest.MonkeyPatch) -> None:
         assert len(db.all("SELECT id FROM outbox WHERE kind='table' AND user_id=123")) == 1
     finally:
         db.close()
+
+
+async def test_legacy_tabs_share_one_offer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two legacy matches in one workbook should give one selection prompt."""
+    db = register_group(":memory:", "Alpha Beta")
+    book = export("Alpha Beta")
+    book.sheets["Final"] = book.sheets["Quiz"]
+    tabs = [*TABS, {"name": "Final", "url": BASE + "8"}]
+    monkeypatch.setattr("gradebot.monitor.discover_sheets", AsyncMock(return_value=tabs))
+    monkeypatch.setattr("gradebot.monitor.download_export", AsyncMock(return_value=book))
+    try:
+        result = await Monitor(db, AsyncMock(), AsyncMock()).scan()
+        assert result["structure_notifications"] == 1
+        alerts = db.all("SELECT text FROM outbox WHERE kind='structure'")
+        assert len(alerts) == 1
+        assert "Quiz" in alerts[0]["text"] and "Final" in alerts[0]["text"]
+    finally:
+        db.close()

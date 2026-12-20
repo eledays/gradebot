@@ -155,6 +155,10 @@ def changed_grades(previous: dict[str, str], grades: dict[str, str]) -> list[tup
             if previous.get(k, "") != v and comparable(previous.get(k, "")) != comparable(v)]
 
 
+# Sheet ID, linked title, repair summary and revision-bound action.
+LayoutNotice = tuple[int, str, list[str], str]
+
+
 class RefreshBatch:
     """Share downloads across scheduled scans, never their snapshots or notifications."""
 
@@ -346,7 +350,7 @@ class Monitor:
         return await discover_sheets(self.session, url)
 
     def reconcile_structure(self, sheet: sqlite3.Row, rows: list[list[str]],
-                            parsed: Sheet | None) -> tuple[int, Sheet | None]:
+                            parsed: Sheet | None, notices: list[LayoutNotice]) -> Sheet | None:
         """Resolve changed layouts before any fresh rows reach student comparisons."""
         sheet_id = sheet["id"]
         options = json.loads(sheet["parser_options"])
@@ -355,7 +359,7 @@ class Monitor:
         last = json.loads(prior[0]["signature"]) if prior else None
         invalid = bool(prior and prior[0]["invalid"])
         if parsed and last == signature and not invalid:
-            return 0, parsed
+            return parsed
         cached = self.db.cached_rows(sheet_id)
         trusted_rows = json.loads(cached) if cached else None
         baseline = (header_signature(trusted_rows, sheet["header_row"], options.get("header_start"))
@@ -363,7 +367,7 @@ class Monitor:
         if parsed and not invalid and (baseline is None or baseline == signature):
             self.db.conn.execute("INSERT OR REPLACE INTO sheet_structure VALUES(?,?,0)",
                                  (sheet_id, json.dumps(signature)))
-            return 0, parsed
+            return parsed
 
         previous = None
         if trusted_rows:
@@ -376,23 +380,44 @@ class Monitor:
         link = table_link(sheet["title"], sheet["url"])
         if repaired:
             self.db.apply_layout(sheet_id, repaired, time.time())
-            lines = [messages.render("structure.repaired"), link, *repair_summary(previous, repaired)]
-            actions = [[(messages.render("structure.check"), f"pick_columns:{sheet_id}")]]
+            notices.append((sheet_id, link, repair_summary(previous, repaired), f"pick_columns:{sheet_id}"))
         else:
             pending = self.db.pending_repair(sheet_id)
             if pending and last == signature:
                 self.db.stage_repair(sheet_id, rows, pending["revision"])
-                return 0, None
+                return None
             revision = secrets.token_hex(8)
             self.db.stage_repair(sheet_id, rows, revision)
             self.db.conn.execute("INSERT OR REPLACE INTO sheet_structure VALUES(?,?,1)",
                                  (sheet_id, json.dumps(signature)))
-            lines = [messages.render("structure.help"), link, messages.render("structure.uncertain")]
-            actions = [[(messages.render("structure.repair"), f"repair:{sheet_id}:{revision}")]]
+            notices.append((sheet_id, link, [], f"repair:{sheet_id}:{revision}"))
+        return repaired
+
+    def queue_layout_notices(self, notices: list[LayoutNotice]) -> int:
+        """Group successful repairs and requests for help, with buttons on the corresponding pages."""
         admin = self.db.admin_id()
-        if admin is not None:
+        if admin is None:
+            return 0
+        count = 0
+        for paused in (True, False):
+            items = [item for item in notices if item[3].startswith("repair:") == paused]
+            if not items:
+                continue
+            if len(items) == 1:
+                lines = [messages.render("structure.help" if paused else "structure.repaired")]
+            else:
+                lines = [messages.render("structure.paused" if paused else "structure.recovered", count=len(items))]
+            if paused:
+                lines.append(messages.render("structure.uncertain"))
+            actions = {}
+            for sheet_id, link, summary, action in items:
+                anchor = f"#{sheet_id}:"
+                lines.extend(["", f"{anchor} {link}", *summary])
+                label = messages.render("cache.repair" if paused else "structure.check_sheet", id=sheet_id)
+                actions[anchor] = [(label, action)]
             self.db.queue(admin, lines, kind="structure", admin=True, actions=actions)
-        return int(admin is not None), repaired
+            count += 1
+        return count
 
     async def scan(self, *, scheduled: bool = False, batch: RefreshBatch | None = None) -> ScanResult | None:
         """Refresh cached sheets and queue detected changes."""
@@ -508,7 +533,7 @@ class Monitor:
                         if candidates:
                             known = {tab["url"] for tab in old_tabs} if old_tabs is not None else None
                             handled, added = apply_observations(self.db, parent, candidates, known)
-                            structure_notifications += len(handled)
+                            structure_notifications += int(added > 0) + int(len(handled) > added)
                             attached += added
                     if old_tabs is not None:
                         changes = workbook_changes([tab for tab in old_tabs if tab["url"] not in handled],
@@ -525,6 +550,7 @@ class Monitor:
                 fetched_by_id = {}
                 paused = ignored | {row["sheet_id"] for row in self.db.all("SELECT sheet_id FROM sheet_repairs")}
                 original = {sheet["id"]: sheet for sheet in sheets}
+                notices: list[LayoutNotice] = []
                 for sheet_id, rows, parsed in structures:
                     if sheet_id not in active:
                         continue
@@ -533,8 +559,7 @@ class Monitor:
                     if any(sheet[key] != original[sheet_id][key] for key in
                            ("header_row", "name_columns", "parser_options")):
                         continue
-                    notified, fresh = self.reconcile_structure(sheet, rows, parsed)
-                    structure_notifications += notified
+                    fresh = self.reconcile_structure(sheet, rows, parsed, notices)
                     if fresh is None:
                         failed.append(sheet["title"])
                         paused.add(sheet_id)
@@ -543,6 +568,7 @@ class Monitor:
                     if fresh is not parsed:
                         active[sheet_id] = self.db.sheet(sheet_id, "approved")
                     fetched_by_id[sheet_id] = (fresh, time.time())
+                structure_notifications += self.queue_layout_notices(notices)
                 users = self.db.notification_users()
                 changes_by_user: dict[int, dict[int, list[tuple[str, str]]]] = {}
                 for sheet in sorted(active.values(), key=lambda item: item["id"]):

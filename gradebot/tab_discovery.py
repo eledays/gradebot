@@ -50,6 +50,7 @@ def apply_observations(db: Database, workbook_id: int, observations: list[Observ
     admin = db.admin_id()
     notified = set()
     added = []
+    offers = []
     details = []
     actions = {}
     for item in observations:
@@ -68,12 +69,8 @@ def apply_observations(db: Database, workbook_id: int, observations: list[Observ
         arrived = state == "waiting" or (known is not None and item.url not in known)
         if not arrived or db.title_exists(title):
             db.set_tab_state(workbook_id, item.url, "offered")
-            anchor = db.all("SELECT id FROM sheets WHERE workbook_id=? AND status='approved' ORDER BY id LIMIT 1",
-                            (workbook_id,))[0]["id"]
-            db.queue(admin, [messages.render("structure.found"), link,
-                             messages.render("structure.found_details", matches=item.matches, workbook=workbook_id)],
-                     kind="structure", admin=True,
-                     actions=[[(messages.render("structure.open_tabs"), f"extend:{anchor}")]])
+            offers.append(messages.render("structure.found_details", matches=item.matches,
+                                          tab=item.name))
         else:
             parsed = item.parsed
             sheet_id = db.add_sheet(title, item.url, parsed.header_row, parsed.name_columns, admin, "approved",
@@ -91,6 +88,13 @@ def apply_observations(db: Database, workbook_id: int, observations: list[Observ
             actions[anchor] = [(messages.render("structure.check_sheet", id=sheet_id),
                                 f"pick_columns:{sheet_id}")]
         notified.add(item.url)
+    if offers:
+        anchor = db.all("SELECT id FROM sheets WHERE workbook_id=? AND status='approved' ORDER BY id LIMIT 1",
+                        (workbook_id,))[0]["id"]
+        db.queue(admin, [messages.render("structure.found", title=source["title"], count=len(offers),
+                                         workbook=workbook_id), *offers],
+                 kind="structure", admin=True,
+                 actions=[[(messages.render("structure.open_tabs"), f"extend:{anchor}")]])
     if added:
         db.queue(admin, [messages.render("structure.joined", count=len(added)), *details],
                  kind="structure", admin=True, actions=actions)

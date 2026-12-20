@@ -52,10 +52,16 @@ def tab_name_from_title(title: str, workbook_title: str) -> str:
 def header_signature(rows: list[list[str]], header_row: int,
                      header_start: int | None = None) -> dict[str, object]:
     """Summarize layout and headers without student grade data."""
-    width = max((len(row) for row in rows), default=0)
+    # XLSX includes empty styled cells. CSV may omit them or pad the entire grid.
+    width = 0
+    for row in rows:
+        for index in range(len(row) - 1, width - 1, -1):
+            if row[index].strip():
+                width = index + 1
+                break
     start = header_start or header_row
     headers = [[display_dates(value.strip()) for value in row] for row in rows[start - 1:header_row]]
-    # CSV padding is irrelevant; the overall width is tracked separately.
+
     for row in headers:
         while row and not row[-1]:
             row.pop()

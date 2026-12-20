@@ -278,3 +278,36 @@ async def test_shortened_headers_recover_from_trusted_roster(setup) -> None:
     assert (await monitor.scan())["updated"] == 1
     assert db.pending_repair(1) is None
     assert json.loads(db.sheet(1, "approved")["parser_options"])["grade_columns"] == [2]
+
+
+async def test_styled_padding_is_not_a_layout_change(setup) -> None:
+    """Changing only trailing blank XLSX cells must not quarantine a CSV-backed sheet."""
+    db, monitor = setup
+    rows = json.loads(db.cached_rows(1))
+    padded = [rows[0] + [""] * 20, rows[1] + [" "] * 30]
+    assert header_signature(rows, 1) == header_signature(padded, 1)
+    assert header_signature(rows, 1) != header_signature([rows[0], rows[1] + ["x"]], 1)
+    monitor.fetch.return_value = Sheet(padded)
+    assert (await monitor.scan())["structure_notifications"] == 0
+    with db.conn:
+        db.stage_repair(1, padded, "a" * 16)
+        db.conn.execute("UPDATE sheet_structure SET invalid=1 WHERE sheet_id=1")
+    monitor.fetch.return_value = Sheet(rows)
+    assert (await monitor.scan())["updated"] == 1
+    assert db.pending_repair(1) is None
+
+
+async def test_multiple_paused_sheets_share_one_notice(setup) -> None:
+    """Keep both revision-bound buttons in a single leader notification."""
+    from gradebot.presentation import view_markup
+
+    db, monitor = setup
+    db.add_sheet("Other", BASE + "/edit#gid=2", 1, (1,), 999, "approved", parsed=monitor.fetch.return_value)
+    monitor.fetch.return_value = Sheet([["Student", "A"], ["Alpha Beta", ""]])
+    assert (await monitor.scan())["structure_notifications"] == 1
+    alerts = db.all("SELECT view_id FROM outbox WHERE kind='structure'")
+    assert len(alerts) == 1
+    keyboard = view_markup(db, alerts[0]["view_id"])
+    assert [row[0].callback_data for row in keyboard.inline_keyboard] == [
+        f"repair:{i}:{db.pending_repair(i)['revision']}" for i in (1, 2)]
+    assert (await monitor.scan())["structure_notifications"] == 0
