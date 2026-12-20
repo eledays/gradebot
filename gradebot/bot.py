@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 
 from aiogram import Bot, Dispatcher
-from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
+from aiogram.fsm.storage.memory import MemoryStorage
 
 from .db import Database
 from .groups import Groups
@@ -13,6 +13,7 @@ from .telegram.layout import parse_spec as parse_spec
 from .telegram.middleware import AccessMiddleware as AccessMiddleware
 from .telegram.routes import create_router as create_router
 from .telegram.states import Dialog as Dialog
+from .telegram.storage import DraftIsolation
 from .telegram.ui import confirmation as confirmation
 from .telegram.ui import given_name as given_name
 from .telegram.ui import help_message as help_message
@@ -64,7 +65,8 @@ async def run_bot(
 
         def make_dispatcher() -> Dispatcher:
             """Keep dialog state and polling lifetimes independent for each bot."""
-            dispatcher = Dispatcher(storage=MemoryStorage(), events_isolation=SimpleEventIsolation())
+            storage = MemoryStorage()
+            dispatcher = Dispatcher(storage=storage, events_isolation=DraftIsolation(storage))
             if transition:
                 dispatcher.message.outer_middleware(transition.guard)
                 dispatcher.callback_query.outer_middleware(transition.guard)

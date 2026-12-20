@@ -27,6 +27,7 @@ class WorkbookCache:
 
     def __init__(self) -> None:
         """Share a cache only among monitors belonging to one bot."""
+        self.downloads = asyncio.Semaphore(4)
         self.entries: OrderedDict[str, Snapshot] = OrderedDict()
         self.locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 

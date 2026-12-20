@@ -7,7 +7,7 @@ from contextlib import nullcontext
 from ..logging_setup import audit
 from ..messages import messages
 from ..presentation import bold, table_link
-from ..sheets import Sheet, SheetError, ignored_tab, sheet_url
+from ..sheets import IndexedSheetLookup, Sheet, SheetError, ignored_tab, sheet_url
 from ..structure import (
     LEGACY_TITLE_SEPARATOR,
     TITLE_SEPARATOR,
@@ -427,7 +427,7 @@ class WorkbookStore(Connection):
             )
         return True
 
-    def save_workbook(self, data: WorkbookDraft, admin_id: int) -> None:
+    def save_workbook(self, data: WorkbookDraft, admin_id: int, *, quick: bool = False) -> None:
         """Save configured tabs and resolve their proposal in one transaction."""
         with self.conn:
             if not self.conn.in_transaction:
@@ -462,7 +462,7 @@ class WorkbookStore(Connection):
                     item["header_start"],
                     tuple(item["grade_columns"]),
                 )
-                self.add_sheet(
+                sheet_id = self.add_sheet(
                     item["title"],
                     item["url"],
                     item["header"],
@@ -473,6 +473,12 @@ class WorkbookStore(Connection):
                     workbook_id=workbook_id,
                     tab_name=item["tab_name"],
                 )
+                if quick:
+                    lookup = IndexedSheetLookup(parsed)
+                    for user in self.notification_users():
+                        status, grades = lookup.lookup(user["name"])
+                        if status == "found":
+                            self.snapshot(user["telegram_id"], sheet_id, grades, [])
             saved = {sheet_url(item["url"]) for item in configured}
             excluded = set(data.get("excluded_urls", []))
             waiting = set(data.get("waiting_urls", []))
@@ -485,7 +491,14 @@ class WorkbookStore(Connection):
                     self.set_tab_state(workbook_id, tab["url"], "waiting")
             all_tabs = data.get("all_tabs", data["tabs"])
             self.remember_workbook(all_tabs[0]["url"], all_tabs, replace=bool(extension))
-            self.broadcast_sheets([(item["title"], item["url"]) for item in configured])
+            self.broadcast_sheets([(item["title"], item["url"]) for item in configured],
+                                  skip=admin_id if quick else None)
+            if quick:
+                self.queue(admin_id, [
+                    messages.render("onboarding.connected", title=data["title"], count=len(configured),
+                                    total=len(data["tabs"]), id=workbook_id),
+                    *(table_link(item["tab_name"], item["url"]) for item in configured),
+                ], kind="structure", admin=True)
             if proposal:
                 self.queue(
                     data["proposer"],

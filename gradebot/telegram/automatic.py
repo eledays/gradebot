@@ -7,7 +7,8 @@ import aiohttp
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from ..autosetup import Roster
+from ..autosetup import Roster, Suggestion
+from ..db import WorkbookDraft
 from ..messages import messages
 from ..presentation import paginate
 from ..sheets import SheetAccessError, SheetError, discover_sheets, grade_tabs, ignored_tab, sheet_url
@@ -64,7 +65,8 @@ async def import_url(message: Message, ctx: BotContext, state: FSMContext, url: 
                     for page in paginate(lines):
                         await message.answer(page, parse_mode="HTML")
                     return
-                book = await download_export(session, url)
+                async with cache.downloads:
+                    book = await download_export(session, url)
                 cache.put(url, all_tabs, book)
     except SheetAccessError:
         await state.set_state(Dialog.link)
@@ -97,19 +99,13 @@ async def import_url(message: Message, ctx: BotContext, state: FSMContext, url: 
     await preview(message, ctx, state, title)
 
 
-async def preview(message: Message, ctx: BotContext, state: FSMContext, title: str) -> None:
-    """Build a fresh, group-specific draft, keeping unknown tabs opt-in."""
-    data = await state.get_data()
-    book: Export = data["snapshot"]
-    tabs = data["tabs"]
-    names = [row["name"] for row in ctx.db.member_rows()]
+def prepare(book: Export, tabs: list[dict[str, str]], title: str,
+            names: list[str]) -> tuple[list[Suggestion], WorkbookDraft]:
+    """Build identical group-local selections for previews and one-click imports."""
     roster = Roster(names)
-    suggestions = await asyncio.to_thread(
-        lambda: [roster.suggest(book.sheets.get(tab["name"], [])) for tab in tabs]
-    )
-    # Group only the displayed rows. Selection callbacks still use the original eligible indices.
-    matches = {s.matches for s in suggestions if s.layout}
-    configured, ready, skipped, review = [], [], [], []
+    suggestions = [roster.suggest(book.sheets.get(tab["name"], [])) for tab in tabs]
+    configured = []
+    waiting, excluded = [], []
     for index, (tab, suggestion) in enumerate(zip(tabs, suggestions, strict=True)):
         name = tab["name"]
         if suggestion.layout:
@@ -118,6 +114,27 @@ async def preview(message: Message, ctx: BotContext, state: FSMContext, title: s
                 title=title if len(tabs) == 1 else title + TITLE_SEPARATOR + name,
                 **suggestion.layout,
             ))
+            excluded.append(tab["url"])
+        elif name in book.sheets:
+            waiting.append(tab["url"])
+    return suggestions, dict(title=title, tabs=tabs, configured=configured,
+                             waiting_urls=waiting, excluded_urls=excluded)
+
+
+async def preview(message: Message, ctx: BotContext, state: FSMContext, title: str) -> None:
+    """Build a fresh, group-specific draft, keeping unknown tabs opt-in."""
+    data = await state.get_data()
+    book: Export = data["snapshot"]
+    tabs = data["tabs"]
+    names = [row["name"] for row in ctx.db.member_rows()]
+    suggestions, draft = await asyncio.to_thread(prepare, book, tabs, title, names)
+    configured = draft["configured"]
+    # Group only the displayed rows. Selection callbacks still use the original eligible indices.
+    matches = {s.matches for s in suggestions if s.layout}
+    ready, skipped, review = [], [], []
+    for index, (tab, suggestion) in enumerate(zip(tabs, suggestions, strict=True)):
+        name = tab["name"]
+        if suggestion.layout:
             line = messages.render("automatic.compact", tab=name, count=len(suggestion.layout["grade_columns"]))
             if suggestion.excluded:
                 line += messages.render("automatic.excluded", count=suggestion.excluded)
@@ -129,13 +146,9 @@ async def preview(message: Message, ctx: BotContext, state: FSMContext, title: s
         else:
             skipped.append(messages.render("automatic.skip", tab=name))
     token = secrets.token_hex(8)
-    await state.update_data(title=title, selected=[item["index"] for item in configured],
-                            configured=configured, setup_token=token, tab_page=0, review=review,
-                            suggestions=[s.layout for s in suggestions],
-                            waiting_urls=[tab["url"] for tab, suggestion in zip(tabs, suggestions, strict=True)
-                                          if not suggestion.layout and tab["name"] in book.sheets],
-                            excluded_urls=[tab["url"] for tab, suggestion in zip(tabs, suggestions, strict=True)
-                                           if suggestion.layout])
+    await state.update_data(**draft, selected=[item["index"] for item in configured],
+                            setup_token=token, tab_page=0, review=review,
+                            suggestions=[s.layout for s in suggestions])
     lines = [messages.render("automatic.summary", title=title, count=len(ready), total=len(data["all_tabs"]))]
     if len(matches) == 1:
         lines.append(messages.render("automatic.common", matches=next(iter(matches)), members=len(names)))

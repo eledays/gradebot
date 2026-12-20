@@ -166,6 +166,23 @@ class RefreshBatch:
         self.catalog: dict[str, Tabs] = {}
         self.exports: dict[str, Export] = {}
         self.indexes: dict[int, IndexedSheetLookup] = {}
+        self.consumers: dict[str, set[Database]] = {}
+        self.keys: dict[str, set[tuple]] = {}
+
+    def release(self, db: Database) -> None:
+        """Free a file once the last scheduled group using it has finished."""
+        for base, users in list(self.consumers.items()):
+            users.discard(db)
+            if users:
+                continue
+            del self.consumers[base]
+            self.exports.pop(base, None)
+            self.catalog.pop(base, None)
+            self.tabs.pop(base, None)
+            for key in self.keys.pop(base, set()):
+                task = self.tasks.pop(key, None)
+                if task and task.done() and not task.cancelled() and task.exception() is None:
+                    self.indexes.pop(id(task.result()), None)
 
     def lookup(self, sheet: Sheet) -> IndexedSheetLookup:
         """Build one name index per parsed layout, including shared cohort sheets."""
@@ -191,6 +208,8 @@ class RefreshBatch:
         url = source["url"]
         key = export_url(url)
         base = workbook_url(url)
+        parse_key = (key, source["header_row"], source["name_columns"], source["parser_options"])
+        self.keys.setdefault(base, set()).update({("xlsx", base), ("tabs", base), (key,), parse_key})
         name = self.tabs.get(base, {}).get(key)
         rows = None
         if name:
@@ -200,7 +219,8 @@ class RefreshBatch:
                     return await download_export(session, url)
                 async with cache.lock(url):
                     try:
-                        result = await download_export(session, url)
+                        async with cache.downloads:
+                            result = await download_export(session, url)
                     except (SheetError, aiohttp.ClientError, TimeoutError):
                         cache.invalidate(url)
                         raise
@@ -228,9 +248,7 @@ class RefreshBatch:
                 exc.rows = rows
                 raise
 
-        return await self.once(
-            (key, source["header_row"], source["name_columns"], source["parser_options"]), parse
-        )
+        return await self.once(parse_key, parse)
 
 
 class DeliveryPacer:
@@ -740,6 +758,7 @@ class GroupMonitors:
             # Monitor.scan already recorded the failure with the sanitized audit logger.
             pass
         finally:
+            batch.release(monitor.db)
             self.active.discard(monitor.db)
 
     def schedule(self, tasks: asyncio.TaskGroup) -> None:
@@ -749,6 +768,8 @@ class GroupMonitors:
         for db, monitor in self.monitors.items():
             if db in self.active or monitor.scan_lock.locked() or monitor.next_refresh > now:
                 continue
+            for url in db.workbook_urls(approved_only=True):
+                batch.consumers.setdefault(url, set()).add(db)
             self.active.add(db)
             tasks.create_task(self._refresh(monitor, batch))
 

@@ -191,3 +191,31 @@ def test_hidden_birthday_survives_reimport_and_restart(tmp_path) -> None:
         assert db.upcoming_birthdays(124, date(2026, 4, 1))
     finally:
         db.close()
+
+
+async def test_batch_release_after_last_consumer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slow unrelated group must not retain the other groups' parsed sheets."""
+    from gradebot.db import Database
+    from gradebot.sheets import export_url
+    from gradebot.structure import workbook_url
+    from gradebot.xlsx import Export
+
+    first, second = Database(":memory:"), Database(":memory:")
+    url = "https://docs.google.com/spreadsheets/d/shared/edit#gid=1"
+    base = workbook_url(url)
+    batch = RefreshBatch()
+    batch.consumers[base] = {first, second}
+    batch.tabs[base] = {export_url(url): "A"}
+    book = Export("Demo", {"A": [["ФИО", "A"], ["Alpha Beta", "x"]]})
+    monkeypatch.setattr("gradebot.monitor.download_export", AsyncMock(return_value=book))
+    try:
+        first.add_sheet("Demo", url, 1, (1,), 1, "approved")
+        sheet = await batch.sheet(None, first.sheet(1, "approved"))
+        batch.lookup(sheet)
+        batch.release(first)
+        assert batch.exports and batch.indexes
+        batch.release(second)
+        assert not batch.exports and not batch.indexes and not batch.tasks
+    finally:
+        first.close()
+        second.close()

@@ -3,14 +3,16 @@
 import asyncio
 import hashlib
 import re
+import sqlite3
 
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from ..db import DuplicateTitleError
 from ..messages import messages
-from ..sheets import grade_tabs, tokens, valid_name
+from ..sheets import SheetError, grade_tabs, tokens, valid_name
 from ..workbook_cache import Snapshot
-from .automatic import import_url
+from .automatic import import_url, prepare
 from .context import BotContext
 
 
@@ -79,45 +81,69 @@ async def welcome_leader(message: Message, ctx: BotContext) -> None:
     if user != ctx.db.admin_id() or name != ctx.db.member_name(user) or ctx.groups.label(ctx.db) != group:
         return
     buttons = []
-    by_name = False
     for url, book in candidates(ctx).items():
-        if book is not books.get(url):
+        if book is not books.get(url) or not hits[url]:
             continue
-        if hits[url] == "group":
-            label = " ".join(book.book.title.split()) or messages.render("onboarding.untitled")
-            buttons.append([InlineKeyboardButton(text=label[:60], callback_data=button_id(ctx, group, url))])
-        elif hits[url] == "name":
-            # A self-reported name alone cannot authorize disclosure of another group's file.
-            by_name = True
-    lines = []
+        label = " ".join(book.book.title.split()) or messages.render("onboarding.untitled")
+        buttons.append([InlineKeyboardButton(
+            text=messages.render("onboarding.connect", title=label[:55]),
+            callback_data=button_id(ctx, group, url),
+        )])
     if buttons:
-        lines.append(messages.render("onboarding.found", group=group))
-    if by_name:
-        lines.append(messages.render("onboarding.by_name"))
-    if lines:
-        await message.answer("\n\n".join(lines), parse_mode="HTML",
-                             reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None)
+        await message.answer(messages.render("onboarding.found", group=group), parse_mode="HTML",
+                             reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
 
 
 async def choose(callback: CallbackQuery, ctx: BotContext, state: FSMContext) -> None:
-    """Revalidate the current cached revision before entering the standard preview."""
+    """Connect exactly one eligible workbook and ask for help only when needed."""
     user = callback.from_user.id
-    if ctx.groups and user == ctx.db.admin_id() and isinstance(callback.message, Message):
-        group = ctx.groups.label(ctx.db)
-        for url, book in candidates(ctx).items():
-            if button_id(ctx, group, url) != callback.data:
-                continue
-            name = ctx.db.member_name(user)
-            if not name or await asyncio.to_thread(match, book, group, name) != "group":
-                break
-            if await state.get_state():
-                await callback.answer(messages.render("onboarding.busy"), show_alert=True)
-                return
-            await callback.answer()
-            if (user == ctx.db.admin_id() and group == ctx.groups.label(ctx.db)
-                    and callback.data == button_id(ctx, group, url) and candidates(ctx).get(url) is book):
-                await import_url(callback.message, ctx, state, url + "/edit", user)
-            else:
-                await callback.message.answer(messages.render("onboarding.expired"))
+    if not ctx.groups or user != ctx.db.admin_id() or not isinstance(callback.message, Message):
+        await callback.answer(messages.render("onboarding.expired"), show_alert=True)
+        return
+    if await state.get_state():
+        await callback.answer(messages.render("onboarding.busy"), show_alert=True)
+        return
+    group = ctx.groups.label(ctx.db)
+    name = ctx.db.member_name(user)
+    books = candidates(ctx)
+    url = next((u for u in books if button_id(ctx, group, u) == callback.data), None)
+    if not url or not name:
+        await callback.answer(messages.render("onboarding.expired"), show_alert=True)
+        return
+    await callback.answer()
+    snapshot = books[url]
+    del books
+    book = snapshot.book
+    names = [row["name"] for row in ctx.db.member_rows()]
+    title = " ".join(book.title.split())[:200] or messages.render("onboarding.untitled")
+    if not await asyncio.to_thread(match, snapshot, group, name):
+        await callback.message.answer(messages.render("onboarding.expired"))
+        return
+    _, draft = await asyncio.to_thread(prepare, book, grade_tabs(snapshot.tabs), title, names)
+    draft.update(url=url + "/edit", all_tabs=snapshot.tabs)
+    async with ctx.monitor.lock:
+        if (user != ctx.db.admin_id() or group != ctx.groups.label(ctx.db)
+                or name != ctx.db.member_name(user) or callback.data != button_id(ctx, group, url)
+                or candidates(ctx).get(url) is not snapshot
+                or names != [row["name"] for row in ctx.db.member_rows()]):
+            await callback.message.answer(messages.render("onboarding.expired"))
             return
-    await callback.answer(messages.render("onboarding.expired"), show_alert=True)
+        saved = False
+        if draft["configured"]:
+            try:
+                ctx.db.save_workbook(draft, user, quick=True)
+                saved = True
+            except (DuplicateTitleError, sqlite3.IntegrityError, SheetError):
+                # The normal dialog can resolve name conflicts and ambiguous layouts.
+                pass
+    if not saved:
+        await import_url(callback.message, ctx, state, url + "/edit", user)
+        return
+    await ctx.monitor.deliver()
+    markup = callback.message.reply_markup
+    if markup:
+        available = {button_id(ctx, group, u) for u in candidates(ctx)}
+        remaining = [[b for b in row if b.callback_data in available] for row in markup.inline_keyboard]
+        rows = [row for row in remaining if row]
+        await callback.message.edit_reply_markup(
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)

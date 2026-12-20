@@ -237,7 +237,8 @@ async def configure_next(ctx: BotContext, message: Message, state: FSMContext) -
                     if cached and cached.tabs == data.get("all_tabs", data["tabs"]):
                         snapshot = cached.book
                     else:
-                        snapshot = await download_export(ctx.monitor.session, tab["url"])
+                        async with cache.downloads:
+                            snapshot = await download_export(ctx.monitor.session, tab["url"])
                         if data.get("all_tabs"):
                             cache.put(tab["url"], data["all_tabs"], snapshot)
             except (SheetError, aiohttp.ClientError, TimeoutError, UnicodeError):
