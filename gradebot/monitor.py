@@ -26,6 +26,7 @@ from .structure import (
     workbook_changes,
     workbook_url,
 )
+from .xlsx import download_export
 
 
 class CacheState(TypedDict):
@@ -128,6 +129,7 @@ class RefreshBatch:
         """Keep even failed requests until this refresh finishes."""
         self.tasks: dict[tuple, asyncio.Task[Any]] = {}
         self.limit = limit or asyncio.Semaphore(4)
+        self.tabs: dict[str, dict[str, str]] = {}
         self.indexes: dict[int, IndexedSheetLookup] = {}
 
     def lookup(self, sheet: Sheet) -> IndexedSheetLookup:
@@ -149,10 +151,21 @@ class RefreshBatch:
         return await self.tasks[key]
 
     async def sheet(self, session: aiohttp.ClientSession, source: sqlite3.Row) -> Sheet:
-        """Parse CSV once and reuse identical layouts across groups."""
+        """Resolve Google gids via discovery, sharing only the export and identical reads."""
         url = source["url"]
         key = export_url(url)
-        rows = await self.once((key,), lambda: fetch_sheet(session, url, raw=True))
+        base = workbook_url(url)
+        name = self.tabs.get(base, {}).get(key)
+        rows = None
+        if name:
+            try:
+                book = await self.once(("xlsx", base), lambda: download_export(session, url))
+                rows = book.sheets.get(name)
+            except (SheetError, aiohttp.ClientError, TimeoutError):
+                pass
+        if rows is None:
+            # Missing metadata or an Excel-incompatible tab title: use the exact gid.
+            rows = await self.once((key,), lambda: fetch_sheet(session, url, raw=True))
 
         async def parse() -> Sheet:
             """Preserve raw headers for structure alerts on invalid layouts."""
@@ -318,6 +331,8 @@ class Monitor:
         fetched, failed, structures, workbooks = [], [], [], []
         notifications = 0
         sheets = self.db.all("SELECT * FROM sheets WHERE status='approved'")
+        if batch is None and self.session is not None:
+            batch = RefreshBatch()
         # Discover each workbook once, even if many of its tabs are saved.
         for url in dict.fromkeys(workbook_url(sheet["url"]) for sheet in sheets):
             try:
@@ -326,6 +341,8 @@ class Monitor:
                 else:
                     tabs = await self.discover(url + "/edit")
                 if tabs is not None:
+                    if batch:
+                        batch.tabs[url] = {export_url(tab["url"]): tab["name"] for tab in tabs}
                     workbooks.append((url, tabs))
             except Exception as exc:
                 # A failed discovery is not evidence that tabs have disappeared.
