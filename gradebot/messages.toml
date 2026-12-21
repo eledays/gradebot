@@ -50,6 +50,7 @@ global_commands = """<b>Управление потоком</b>
 G — ID группы из /groups, T — Telegram ID пользователя.
 
 /groups — группы и старосты
+/stats — общая статистика, /stats G — статистика группы
 /status — обновления и доставка уведомлений по группам
 /newgroup Название — создать группу
 /groupname G Название — переименовать группу
@@ -59,7 +60,7 @@ G — ID группы из /groups, T — Telegram ID пользователя.
 /unglobal T — снять глобальную роль
 
 <b>Участники потока</b>
-/users G — участники группы и их Telegram ID
+/users — выбрать группу, /users G — её участники и их Telegram ID
 /edituser G T Фамилия Имя — исправить ФИО
 /dropuser G T — удалить профиль
 /blockuser G T — удалить профиль и заблокировать вход
@@ -105,6 +106,7 @@ flow_button = "Управление потоком"
 flow = """<b>Управление потоком</b>
 
 /groups — группы и старосты. Поиск по названию — <code>/groups БПИ</code>.
+/stats — статистика бота и списки участников по группам
 /status — обновления и очередь уведомлений
 /requests — запросы старост на смену ФИО
 
@@ -554,7 +556,6 @@ leader = "/leader 1 123456789"
 unleader = "/unleader 1"
 global = "/global 123456789"
 unglobal = "/unglobal 123456789"
-users = "/users 1"
 edituser = "/edituser 1 123456789 Фамилия Имя"
 dropuser = "/dropuser 1 123456789"
 blockuser = "/blockuser 1 123456789"
@@ -602,6 +603,21 @@ title = "<b>Состояние групп</b> · время по Москве"
 row = "<b>{name}</b> · ID {group}\nЛистов {sheets} · Устарели или не загружены {stale}\nПоследнее обновление — {date}\nВ очереди {pending} · Ошибок доставки за сутки {failed}\n"
 missing = "нет данных"
 empty = "Группы не найдены. Открой весь список через /groups."
+
+[stats]
+title = "<b>Статистика бота</b>\nГрупп: {groups} · Глобальных администраторов: {admins}"
+metrics = """Подключилось: {members} · Включили уведомления об оценках: {subscribed}
+Регистраций в процессе: {drafts} · Действующих приглашений: {invitations} · Блокировок: {blocked}
+Таблиц: {workbooks} · Одобренных листов: {sheets} · На рассмотрении: {proposals}
+Листов устарело или не загружено: {stale}
+Уведомлений в очереди: {pending} · Ошибок доставки за сутки: {failed}"""
+button = "Статистика и участники"
+choose = "Выбери группу · {page}/{pages}"
+group_button = "{name} · {count}"
+group_title = "<b>{name}</b> · ID {group}"
+roster = "<b>Подключившиеся участники</b> · {page}/{pages}"
+back = "К списку групп"
+invalid = "Укажи ID группы из /groups. Например, /users 1 или /stats 1."
 
 [transition]
 daily = "Переезжаем в @{username}. До {deadline} МСК откройте нового бота и нажмите «Запустить». Все настройки и подписки сохранятся."

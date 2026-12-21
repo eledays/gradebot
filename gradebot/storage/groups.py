@@ -74,6 +74,20 @@ class GroupStore(Connection):
             (now - interval * 2, now - 86400),
         )[0]
 
+    def group_stats(self, now: float) -> sqlite3.Row:
+        """Count registrations and configured resources without fetching personal data."""
+        return self.all(
+            "SELECT COUNT(*) AS members, COUNT(*) FILTER (WHERE u.notifications=1) AS subscribed, "
+            "(SELECT COUNT(*) FROM registration_drafts d JOIN invitations i ON i.token=d.token "
+            "WHERE i.expires_at>?) AS drafts, "
+            "(SELECT COUNT(*) FROM invitations WHERE expires_at>?) AS invitations, "
+            "(SELECT COUNT(*) FROM blocked_users) AS blocked, "
+            "(SELECT COUNT(*) FROM workbooks) AS workbooks, "
+            "(SELECT COUNT(*) FROM sheets WHERE status='pending') AS proposals "
+            "FROM users u JOIN members m ON m.id=u.telegram_id",
+            (now, now),
+        )[0]
+
     def directory_rows(self) -> list[sqlite3.Row]:
         """Read stable group identifiers and storage keys."""
         return self.all("SELECT * FROM groups_registry ORDER BY id")

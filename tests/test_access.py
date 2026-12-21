@@ -847,6 +847,81 @@ async def test_group_status_and_search(app: object) -> None:
     await app.click("directory:status:0", 124)
     assert app.bot.session.await_args.args[1].show_alert
 
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_global_stats_and_live_group_roster(app: object) -> None:
+    """Aggregate all groups, then expose only the selected roster to a current global admin."""
+    root = app.db
+    group = app.groups.save("БПИ & ПИ")
+    other = app.groups.stores[group]
+    root.set_global(501, True)
+    root.register(124, "Root Member")
+    root.grant_members([(125, "", "Inactive Member")])
+    root.block(126)
+    root.queue(124, ["Private notification"])
+    app.groups.assign(group, 502)
+    other.register(502, "Group Leader")
+    token = other.create_invitation()
+    assert other.join(503, "test_user", "Group <Member>", token)
+    assert other.begin_join(504, token)
+    expired = other.create_invitation()
+    assert other.begin_join(505, expired)
+    other.execute("UPDATE invitations SET expires_at=0 WHERE token=?", (expired,))
+    other.toggle_notifications(503)
+    base_url = "https://docs.google.com/spreadsheets/d/book/edit#gid="
+    other.add_sheet("Approved", base_url + "1", 1, (1,), 502, "approved")
+    other.add_sheet("Pending", base_url + "2", 1, (1,), 502, "pending")
+
+    await app.send("/stats", 501)
+    summary = app.last_message_to(501)
+    assert "Групп: 2 · Глобальных администраторов: 2" in summary.text
+    assert "Подключилось: 3 · Включили уведомления об оценках: 2" in summary.text
+    assert "Регистраций в процессе: 1 · Действующих приглашений: 1 · Блокировок: 1" in summary.text
+    assert "Таблиц: 1 · Одобренных листов: 1 · На рассмотрении: 1" in summary.text
+    assert "Листов устарело или не загружено: 1" in summary.text
+    assert "Уведомлений в очереди: 1" in summary.text
+    assert "Root Member" not in summary.text and "Private notification" not in summary.text
+    await app.send("/users", 501)
+    button = app.last_message_to(501).reply_markup.inline_keyboard[1][0]
+    assert button.text == "БПИ & ПИ · 2"
+    await app.click(button.callback_data, 501)
+    detail = app.last_message_to(501)
+    assert detail.parse_mode == "HTML"
+    assert "БПИ &amp; ПИ" in detail.text and "Group &lt;Member&gt; · @test_user" in detail.text
+    assert "Group Leader" in detail.text and "Root Member" not in detail.text
+    await app.send(f"/stats {group}", 501)
+    assert app.last_message_to(501).text == detail.text
+    await app.send(f"/users {group}", 502)
+    assert "Доступ закрыт" in app.last_message_to(502).text
+    root.set_global(501, False)
+    for user in (501, 502):
+        await app.click(button.callback_data, user)
+        assert app.bot.session.await_args.args[1].show_alert
+
+
+@pytest.mark.parametrize("app", [True], indirect=True)
+async def test_global_stats_paginates_groups_and_members(app: object) -> None:
+    """Navigate large directories and rosters without persisting rendered names."""
+    for index in range(9):
+        group = app.groups.save(f"Test {index}")
+    db = app.groups.stores[group]
+    for index in range(40):
+        db.register(2000 + index, f"Member {index:02} " + "A" * 125)
+
+    await app.send("/users")
+    next_page = app.last_message_to(999).reply_markup.inline_keyboard[-1][-1]
+    await app.click(next_page.callback_data)
+    last_group = app.last_message_to(999).reply_markup.inline_keyboard[-2][0]
+    assert last_group.text == "Test 8 · 40"
+    await app.click(last_group.callback_data)
+    roster = app.last_message_to(999)
+    assert len(roster.text) < 4096 and "Member 00" in roster.text and "Member 39" not in roster.text
+    await app.click(roster.reply_markup.inline_keyboard[0][-1].callback_data)
+    second = app.last_message_to(999)
+    assert "Member 00" not in second.text and len(second.text) < 4096
+    assert not db.all("SELECT id FROM views")
+
+
 @pytest.mark.parametrize("app", [True], indirect=True)
 async def test_all_commands_by_role(app: object) -> None:
     """Cover optional commands, the Telegram size limit and a group-only leader."""
@@ -860,7 +935,7 @@ async def test_all_commands_by_role(app: object) -> None:
     assert set(re.findall(r"(?<!<)/([a-z]+)", text)) == set(
         "start help cancel requests grades subject tables name settings notifications birthday "
         "upcoming suggest layout invite invites members rename revoke birthdays pending add addtab "
-        "columns refresh reparse remove removetable groups status newgroup groupname leader unleader "
+        "columns refresh reparse remove removetable groups stats status newgroup groupname leader unleader "
         "global unglobal users edituser dropuser blockuser unblock migration mcp connections".split()
     )
     app.db.set_global(501, True)

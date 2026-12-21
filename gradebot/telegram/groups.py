@@ -1,4 +1,4 @@
-"""Private global administration, restricted to directory and membership operations."""
+"""Private global administration and reporting."""
 
 import re
 import time
@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from ..db import Database
@@ -14,7 +15,7 @@ from ..groups import Groups
 from ..messages import messages
 from ..monitor import GroupMonitors
 from ..presentation import MODERATION_ACTIONS, paginate
-from . import admin_actions, guide
+from . import admin_actions, guide, stats
 from .access import approve_name, name_requests
 from .admin_actions import Change, number
 from .context import BotContext
@@ -39,17 +40,6 @@ def manage(groups: Groups, actor: int, text: str) -> list[str] | Change | None:
                 ]
             case "/groupname", [group, _, *_]:
                 groups.save(" ".join(args[1:]), number(group))
-            case "/users", [group]:
-                db = groups.stores[number(group)]
-                return [
-                    messages.render(
-                        "groups.user",
-                        user=row["telegram_id"],
-                        name=row["name"],
-                        username=f"@{row['username']}" if row["username"] else "—",
-                    )
-                    for row in db.member_rows()
-                ] or [messages.render("replies.members_empty")]
             case _:
                 action = command.removeprefix("/")
                 change = admin_actions.prepare(groups, actor, action, args)
@@ -109,6 +99,8 @@ def directory(
     pages = paginate(lines, limit=1800)
     page = min(page, len(pages) - 1)
     buttons = guide.links(("roles", "accounts")).inline_keyboard if mode == "groups" else []
+    if mode == "groups":
+        buttons.insert(0, [InlineKeyboardButton(text=messages.render("stats.button"), callback_data="stats:0:0")])
     if len(pages) > 1:
         buttons.insert(
             0,
@@ -155,10 +147,30 @@ class GroupDispatch:
         text = (event.text or "") if isinstance(event, Message) else ""
         private = isinstance(event, Message) and event.chat.type == "private"
         command, _, payload = text.partition(" ")
+        global_admin = user in self.groups.root.global_ids()
         if isinstance(event, CallbackQuery) and re.fullmatch(
             r"cohort:(yes|no):[a-f0-9]{20}", event.data or ""
         ):
             await admin_actions.confirm(event, data["state"], self.groups)
+            return
+        if isinstance(event, CallbackQuery) and re.fullmatch(
+            r"stats:[0-9]{1,19}:[0-9]{1,8}", event.data or ""
+        ):
+            if not global_admin or not isinstance(event.message, Message) or event.message.chat.type != "private":
+                await event.answer(messages.render("help.unavailable"), show_alert=True)
+                return
+            _, group, page = event.data.split(":")
+            result = self.stats_page(int(group), int(page))
+            if result is None:
+                await event.answer(messages.render("stats.invalid"), show_alert=True)
+                return
+            body, buttons = result
+            await event.answer()
+            try:
+                await event.message.edit_text(body, parse_mode="HTML", reply_markup=buttons)
+            except TelegramBadRequest as exc:
+                if "message is not modified" not in exc.message.lower():
+                    raise
             return
         if isinstance(event, CallbackQuery) and re.fullmatch(
             r"directory:(groups|status):[0-9]{1,8}", event.data or ""
@@ -166,7 +178,7 @@ class GroupDispatch:
             if (
                 not isinstance(event.message, Message)
                 or event.message.chat.type != "private"
-                or user not in self.groups.root.global_ids()
+                or not global_admin
             ):
                 await event.answer(messages.render("help.unavailable"), show_alert=True)
                 return
@@ -178,7 +190,23 @@ class GroupDispatch:
             return
         if private and command.startswith("/"):
             mode = command.partition("@")[0].lower().removeprefix("/")
-            if mode in {"groups", "status"} and user in self.groups.root.global_ids():
+            if mode in {"stats", "users"}:
+                if not global_admin:
+                    await event.answer(messages.render("access.denied"))
+                    return
+                argument = payload.strip()
+                try:
+                    group = number(argument) if argument else 0
+                except ValueError:
+                    group = None
+                result = self.stats_page(group, 0) if group is not None else None
+                if result is None:
+                    await event.answer(messages.render("stats.invalid"))
+                    return
+                body, buttons = result
+                await event.answer(body, parse_mode="HTML", reply_markup=buttons)
+                return
+            if mode in {"groups", "status"} and global_admin:
                 await data["state"].clear()
                 query = payload.strip()
                 body, buttons = directory(self.groups, self.monitors.first.interval, mode, 0, query)
@@ -217,7 +245,6 @@ class GroupDispatch:
                 messages.render("groups.already", name=self.groups.label(db)), parse_mode="HTML"
             )
             return
-        global_admin = user in self.groups.root.global_ids()
         if global_admin and private and command == "/requests":
             await name_requests(event, self.context_for(db))
             return
@@ -263,6 +290,15 @@ class GroupDispatch:
         ctx = self.context_for(db)
         data["ctx"] = ctx
         return await AccessMiddleware(db, self.context.contact_username)(handler, event, data)
+
+    def stats_page(self, group: int, page: int) -> tuple[str, InlineKeyboardMarkup | None] | None:
+        """Resolve a live dashboard or group roster without switching group contexts."""
+        interval = self.monitors.first.interval
+        if not group:
+            return stats.overview(self.groups, interval, page)
+        if group in self.groups.stores:
+            return stats.group_page(self.groups, interval, group, page)
+        return None
 
     def context_for(self, db: Database) -> BotContext:
         """Resolve group-local services and contact details."""
